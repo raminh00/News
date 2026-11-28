@@ -2,8 +2,23 @@ name: Gold Pulse
 
 on:
   schedule:
-    - cron: "0 * * * *"
+    - cron: "7 * * * *"     # خبرها: هر ساعت
+    - cron: "30 4 * * *"    # برنامه‌ی امروز: ۰۸:۰۰ تهران
+    - cron: "30 17 * * *"   # جمع‌بندی: ۲۱:۰۰ تهران
   workflow_dispatch:
+    inputs:
+      mode:
+        description: "news = خبر | morning = برنامه‌ی امروز | evening = جمع‌بندی"
+        default: "news"
+        type: choice
+        options:
+          - news
+          - morning
+          - evening
+
+concurrency:
+  group: gold-pulse
+  cancel-in-progress: false
 
 permissions:
   contents: write
@@ -31,10 +46,11 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          MODE: ${{ github.event.inputs.mode || (github.event.schedule == '30 4 * * *' && 'morning') || (github.event.schedule == '30 17 * * *' && 'evening') || 'news' }}
 
       - name: Save state
         run: |
           git config user.name "gold-bot"
           git config user.email "gold-bot@users.noreply.github.com"
           git add seen.json
-          git diff --cached --quiet || (git commit -m "update seen" && git push)
+          git diff --cached --quiet || (git commit -m "update seen" && git pull --rebase && git push)
