@@ -17,7 +17,19 @@ GEMINI_API_KEY = os.environ["GEMINI_API_KEY"]
 TELEGRAM_BOT_TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
 TELEGRAM_CHAT_ID = os.environ["TELEGRAM_CHAT_ID"]
 CHANNEL_HANDLE = os.environ.get("CHANNEL_HANDLE", "@mathvortex369")
-GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
+_env_model = os.environ.get("GEMINI_MODEL", "").strip()
+MODEL_CANDIDATES = ([_env_model] if _env_model else []) + [
+    "gemini-3.5-flash-lite",
+    "gemini-3.6-flash",
+    "gemini-3.5-flash",
+    "gemini-3.1-flash-lite",
+    "gemini-2.5-flash-lite",
+]
+_working_model = None
+
+
+class ModelUnavailable(Exception):
+    pass
 
 MAX_AGE_HOURS = 4      # only news published in the last N hours
 MAX_POSTS_PER_RUN = 1  # posts per run
@@ -42,14 +54,17 @@ def fa(n):
 def load_seen():
     try:
         with open(SEEN_FILE, encoding="utf-8") as f:
-            return json.load(f)
+            data = json.load(f)
+        if isinstance(data, dict) and data.get("v") == 2:
+            return list(data.get("ids", []))
     except Exception:
-        return []
+        pass
+    return []
 
 
 def save_seen(seen):
     with open(SEEN_FILE, "w", encoding="utf-8") as f:
-        json.dump(seen[-500:], f)
+        json.dump({"v": 2, "ids": seen[-500:]}, f)
 
 
 def entry_id(e):
@@ -106,7 +121,7 @@ Return JSON with these keys:
 
 
 def analyze(item):
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent"
+    global _working_model
     body = {
         "contents": [{"parts": [{"text": PROMPT.format(title=item["title"], source=item["source"])}]}],
         "generationConfig": {
@@ -125,10 +140,20 @@ def analyze(item):
             },
         },
     }
-    r = requests.post(url, json=body, headers={"x-goog-api-key": GEMINI_API_KEY}, timeout=60)
-    r.raise_for_status()
-    text = r.json()["candidates"][0]["content"]["parts"][0]["text"]
-    return json.loads(text)
+    models = [_working_model] if _working_model else MODEL_CANDIDATES
+    last = ""
+    for model in models:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+        r = requests.post(url, json=body, headers={"x-goog-api-key": GEMINI_API_KEY}, timeout=60)
+        if r.status_code in (400, 403, 404):
+            last = f"{model}: HTTP {r.status_code} {r.text[:200]}"
+            print("Model not usable:", last)
+            continue
+        r.raise_for_status()
+        _working_model = model
+        text = r.json()["candidates"][0]["content"]["parts"][0]["text"]
+        return json.loads(text)
+    raise ModelUnavailable(last)
 
 
 def persian_date(dt_utc):
@@ -263,12 +288,15 @@ def main():
             break
         if item["id"] in seen or item["time"] < cutoff:
             continue
-        seen.append(item["id"])
         try:
             a = analyze(item)
+        except ModelUnavailable as ex:
+            print("No Gemini model worked, stopping this run:", ex)
+            break
         except Exception as ex:
             print("Gemini error:", ex)
             continue
+        seen.append(item["id"])
         if not a.get("relevant"):
             print("Skipped (not relevant):", item["title"])
             continue
