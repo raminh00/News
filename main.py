@@ -16,7 +16,7 @@ from playwright.sync_api import sync_playwright
 
 GEMINI_API_KEY = os.environ["GEMINI_API_KEY"]
 TELEGRAM_BOT_TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
-TELEGRAM_CHAT_ID = os.environ["TELEGRAM_CHAT_ID"]
+TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "")
 CHANNEL_HANDLE = os.environ.get("CHANNEL_HANDLE", "@mathvortex369")
 _env_model = os.environ.get("GEMINI_MODEL", "").strip()
 MODEL_CANDIDATES = ([_env_model] if _env_model else []) + [
@@ -33,9 +33,12 @@ class ModelUnavailable(Exception):
     pass
 
 # لینک یک پیام داخل بخش «اخبار» گروه خصوصی را بین دو گیومه بگذارید.
-# مثال: GROUP_LINK = "https://t.me/c/4322922702/1397/1398"
+# مثال: GROUP_LINK = "https://t.me/c/1234567890/5/12"
 # اگر خالی بماند، فقط به کانال ارسال می‌شود.
-GROUP_LINK = ""
+GROUP_LINK = "https://t.me/c/4322922702/1397/1398"
+
+# ارسال به کانال: فقط اگر ربات در کانال ادمین است True کنید.
+SEND_TO_CHANNEL = False
 
 MAX_AGE_HOURS = 4      # only news published in the last N hours
 MAX_POSTS_PER_RUN = 1  # posts per run
@@ -320,10 +323,14 @@ def send_one(path, caption, chat_id, thread_id=None):
 
 
 def send_telegram(path, caption):
-    results = [send_one(path, caption, TELEGRAM_CHAT_ID)]
+    results = []
+    if SEND_TO_CHANNEL and TELEGRAM_CHAT_ID:
+        results.append(send_one(path, caption, TELEGRAM_CHAT_ID))
     g = group_target()
     if g:
         results.append(send_one(path, caption, g[0], g[1]))
+    if not results:
+        raise RuntimeError("No Telegram target: set GROUP_LINK in main.py (or SEND_TO_CHANNEL = True)")
     if not any(results):
         raise RuntimeError("Telegram send failed for all targets")
 
