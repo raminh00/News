@@ -16,7 +16,7 @@ from playwright.sync_api import sync_playwright
 GEMINI_API_KEY = os.environ["GEMINI_API_KEY"]
 TELEGRAM_BOT_TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
 TELEGRAM_CHAT_ID = os.environ["TELEGRAM_CHAT_ID"]
-CHANNEL_HANDLE = os.environ.get("CHANNEL_HANDLE", "@mathvortex369)
+CHANNEL_HANDLE = os.environ.get("CHANNEL_HANDLE", "@mathvortex369")
 GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
 
 MAX_AGE_HOURS = 4      # only news published in the last N hours
@@ -140,9 +140,9 @@ def persian_date(dt_utc):
 
 
 IMPACT = {
-    "bullish": ("اثر صعودی", "#6fcf97", "rgba(111,207,151,.12)", "rgba(111,207,151,.45)"),
-    "bearish": ("اثر نزولی", "#eb7b7b", "rgba(235,123,123,.12)", "rgba(235,123,123,.45)"),
-    "neutral": ("اثر نامشخص", "#c9a96a", "rgba(201,169,106,.10)", "rgba(201,169,106,.40)"),
+    "bullish": ("اثر صعودی", "#7be0a4", "rgba(123,224,164,.14)", "rgba(123,224,164,.55)"),
+    "bearish": ("اثر نزولی", "#ff8f8f", "rgba(255,143,143,.14)", "rgba(255,143,143,.55)"),
+    "neutral": ("اثر نامشخص", "#e6c77a", "rgba(230,199,122,.14)", "rgba(230,199,122,.55)"),
 }
 
 TEMPLATE = """<!doctype html>
@@ -150,73 +150,89 @@ TEMPLATE = """<!doctype html>
 <link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;700;800&family=Roboto:wght@400;500&display=swap" rel="stylesheet">
 <style>
 *{box-sizing:border-box;margin:0;padding:0}
-body{width:1080px;height:1920px;background:#131416;color:#f4f1ea;
-  font-family:'Vazirmatn','Roboto',sans-serif;position:relative;overflow:hidden}
-.glow{position:absolute;top:-120px;right:-120px;width:760px;height:760px;border-radius:50%;
-  background:radial-gradient(circle,rgba(201,169,106,.28),rgba(201,169,106,0) 65%)}
-.ring{position:absolute;top:10px;right:5px;width:420px;height:420px;border-radius:50%;
-  border:1.5px solid rgba(201,169,106,.28)}
-.ring2{position:absolute;top:60px;right:55px;width:320px;height:320px;border-radius:50%;
-  border:1px solid rgba(201,169,106,.15)}
-.head{position:absolute;top:78px;right:80px;left:80px;text-align:right}
-.pill{display:inline-block;padding:14px 26px;border-radius:40px;border:1.5px solid rgba(201,169,106,.45);
-  background:rgba(201,169,106,.08);color:#d8bb7e;font-size:27px;font-weight:700}
-h1{margin-top:44px;font-size:104px;font-weight:800;color:#c9a96a;line-height:1.15}
-.meta{margin-top:30px;font-size:31px;color:#cfcac0;line-height:1.75;font-weight:400}
-.line{position:absolute;top:543px;right:80px;left:80px;height:1.5px;
-  background:linear-gradient(90deg,rgba(201,169,106,0),rgba(201,169,106,.7),rgba(201,169,106,0))}
-.card{position:absolute;top:618px;right:80px;left:80px;border-radius:44px;padding:52px 46px 44px;
-  background:linear-gradient(160deg,#252729,#1c1d1f);border:1.5px solid rgba(201,169,106,.25);
-  box-shadow:0 40px 90px rgba(0,0,0,.55)}
-.kicker{color:#d2b476;font-size:25px;font-weight:700}
-.title{margin-top:34px;font-size:60px;font-weight:800;line-height:1.55;color:#f7f4ec}
-.date{margin-top:36px;font-size:26px;color:#b9b5ad}
-.detail{margin-top:12px;font-size:26px;color:#b9b5ad;line-height:1.7}
-.hr{margin:34px 0 30px;height:1.5px;background:rgba(255,255,255,.1)}
-.q{color:#d2b476;font-size:25px;font-weight:700}
-.why{margin-top:22px;font-size:40px;font-weight:700;line-height:1.85;color:#f1eee6}
-.badge{display:inline-block;margin-top:34px;padding:16px 28px;border-radius:20px;font-size:27px;font-weight:700;
-  color:%(bc)s;background:%(bb)s;border:1.5px solid %(bd)s}
-.src{margin-top:30px;font-size:23px;color:#8f8b84}
-.foot{position:absolute;bottom:80px;left:0;right:0;text-align:center;color:#d2b476;
-  font-family:'Roboto',sans-serif;font-size:32px;font-weight:500;direction:ltr}
-.foot i{display:block;margin:34px auto 0;width:160px;height:1.5px;background:rgba(201,169,106,.5)}
+html{width:1080px;height:1920px;overflow:hidden}
+.bg{position:absolute;top:0;left:0;width:1080px;height:1920px;overflow:hidden}
+body{width:1080px;height:1920px;position:relative;overflow:hidden;color:#f4f6fb;
+  font-family:'Vazirmatn','Roboto',sans-serif;
+  background:linear-gradient(170deg,#06112a 0%,#0a1d45 52%,#071531 100%)}
+.glow1{position:absolute;top:-260px;left:-200px;width:900px;height:900px;border-radius:50%;
+  background:radial-gradient(circle,rgba(46,103,214,.40),rgba(46,103,214,0) 65%)}
+.glow2{position:absolute;bottom:-300px;right:-250px;width:950px;height:950px;border-radius:50%;
+  background:radial-gradient(circle,rgba(212,175,85,.22),rgba(212,175,85,0) 65%)}
+.head{position:absolute;top:96px;left:0;right:0;text-align:center}
+.pill{display:inline-block;padding:13px 30px;border-radius:40px;font-size:26px;font-weight:700;
+  color:#e6c77a;border:1.5px solid rgba(230,199,122,.5);background:rgba(230,199,122,.08)}
+h1{margin-top:38px;font-size:120px;font-weight:800;line-height:1.2;
+  background:linear-gradient(180deg,#f6e3a6,#c99b3c);-webkit-background-clip:text;background-clip:text;
+  color:transparent}
+.meta{margin-top:18px;font-size:30px;color:#b4c0dc;font-weight:400}
+.div{position:absolute;top:470px;left:80px;right:80px;height:2px;
+  background:linear-gradient(90deg,rgba(230,199,122,0),rgba(230,199,122,.85),rgba(230,199,122,0))}
+.div b{position:absolute;left:50%;top:-9px;width:18px;height:18px;margin-left:-9px;background:#e6c77a;
+  transform:rotate(45deg)}
+.card{position:absolute;top:560px;left:70px;right:70px;border-radius:48px;padding:54px 50px 48px;
+  background:linear-gradient(165deg,rgba(255,255,255,.10),rgba(255,255,255,.03));
+  border:1.5px solid rgba(230,199,122,.35);box-shadow:0 40px 100px rgba(0,0,0,.45)}
+.card:before{content:"";position:absolute;top:0;left:60px;right:60px;height:4px;border-radius:0 0 6px 6px;
+  background:linear-gradient(90deg,#8a6a22,#f0d58a,#8a6a22)}
+.row{display:flex;justify-content:space-between;align-items:center}
+.kicker{color:#e6c77a;font-size:26px;font-weight:700}
+.badge{padding:13px 26px;border-radius:18px;font-size:26px;font-weight:700;
+  color:__BC__;background:__BB__;border:1.5px solid __BD__}
+.title{margin-top:40px;font-size:62px;font-weight:800;line-height:1.55;color:#ffffff}
+.date{margin-top:34px;font-size:27px;color:#aebbd8}
+.detail{margin-top:10px;font-size:27px;color:#aebbd8;line-height:1.7}
+.why-box{margin-top:44px;padding:34px 38px;border-radius:30px;
+  background:rgba(8,20,50,.55);border-right:7px solid #e6c77a}
+.q{color:#e6c77a;font-size:26px;font-weight:700}
+.why{margin-top:18px;font-size:40px;font-weight:700;line-height:1.85;color:#eef2fb}
+.src{margin-top:34px;font-size:23px;color:#8e9bbb}
+.foot{position:absolute;bottom:90px;left:0;right:0;text-align:center}
+.foot span{display:inline-block;padding:16px 44px;border-radius:50px;direction:ltr;
+  font-family:'Roboto',sans-serif;font-size:32px;font-weight:500;color:#e6c77a;
+  border:1.5px solid rgba(230,199,122,.45);background:rgba(230,199,122,.07)}
 </style></head><body>
-<div class="glow"></div><div class="ring"></div><div class="ring2"></div>
+<div class="bg"><div class="glow1"></div><div class="glow2"></div></div>
 <div class="head">
-  <span class="pill">نمونه آزمایشی</span>
+  <span class="pill">تحلیل لحظه‌ای بازار طلا</span>
   <h1>نبض طلا</h1>
-  <div class="meta">خبر: %(fa_date)s<br>تاریخ انتشار به وقت تهران · <span dir="ltr">%(en_date)s</span></div>
+  <div class="meta">__FA_DATE__ · <span dir="ltr">__EN_DATE__</span> · به وقت تهران</div>
 </div>
-<div class="line"></div>
+<div class="div"><b></b></div>
 <div class="card">
-  <div class="kicker">%(source)s · گزارش بازار طلا</div>
-  <div class="title">%(headline)s</div>
-  <div class="date">%(fa_date)s</div>
-  <div class="detail">%(detail)s</div>
-  <div class="hr"></div>
-  <div class="q">چرا برای طلا مهم است؟</div>
-  <div class="why">%(why)s</div>
-  <span class="badge">%(impact)s</span>
-  <div class="src">منبع: %(source)s</div>
+  <div class="row"><div class="kicker">__SOURCE__</div><div class="badge">__IMPACT__</div></div>
+  <div class="title">__HEADLINE__</div>
+  <div class="date">__FA_DATE__</div>
+  <div class="detail">__DETAIL__</div>
+  <div class="why-box">
+    <div class="q">چرا برای طلا مهم است؟</div>
+    <div class="why">__WHY__</div>
+  </div>
+  <div class="src">منبع: __SOURCE__</div>
 </div>
-<div class="foot">%(handle)s<i></i></div>
+<div class="foot"><span>__HANDLE__</span></div>
 </body></html>"""
+
+
+def fill(template, values):
+    for key, val in values.items():
+        template = template.replace(f"__{key}__", val)
+    return template
 
 
 def render_card(item, a, path="card.png"):
     fa_date, en_date = persian_date(item["time"])
     label, color, bg, border = IMPACT[a["impact"]]
-    page_html = TEMPLATE % {
-        "bc": color, "bb": bg, "bd": border,
-        "fa_date": fa_date, "en_date": en_date,
-        "source": html.escape(item["source"] or "خبرگزاری"),
-        "headline": html.escape(a["headline_fa"]),
-        "detail": html.escape(a["detail_fa"]),
-        "why": html.escape(a["why_fa"]),
-        "impact": label,
-        "handle": html.escape(CHANNEL_HANDLE),
-    }
+    page_html = fill(TEMPLATE, {
+        "BC": color, "BB": bg, "BD": border,
+        "FA_DATE": fa_date, "EN_DATE": en_date,
+        "IMPACT": label,
+        "SOURCE": html.escape(item["source"] or "خبرگزاری"),
+        "HEADLINE": html.escape(a["headline_fa"]),
+        "DETAIL": html.escape(a["detail_fa"]),
+        "WHY": html.escape(a["why_fa"]),
+        "HANDLE": html.escape(CHANNEL_HANDLE),
+    })
     with sync_playwright() as p:
         browser = p.chromium.launch()
         page = browser.new_page(viewport={"width": 1080, "height": 1920})
