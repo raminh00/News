@@ -2,6 +2,7 @@ import hashlib
 import html
 import json
 import os
+import re
 import sys
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
@@ -31,13 +32,19 @@ _working_model = None
 class ModelUnavailable(Exception):
     pass
 
+# لینک یک پیام داخل بخش «اخبار» گروه خصوصی را بین دو گیومه بگذارید.
+# مثال: GROUP_LINK = "https://t.me/c/4322922702/1397/1398"
+# اگر خالی بماند، فقط به کانال ارسال می‌شود.
+GROUP_LINK = ""
+
 MAX_AGE_HOURS = 4      # only news published in the last N hours
 MAX_POSTS_PER_RUN = 1  # posts per run
 SEEN_FILE = "seen.json"
 
 QUERIES = [
     "gold price when:1d",
-    "XAUUSD gold Fed dollar when:1d",
+    "bitcoin price when:1d",
+    "US dollar index Fed when:1d",
 ]
 
 TEHRAN = ZoneInfo("Asia/Tehran")
@@ -101,7 +108,8 @@ def fetch_news():
     return items
 
 
-PROMPT = """You are a gold-market news analyst writing for a Persian-language Telegram channel.
+PROMPT = """You are a financial-market news analyst writing for a Persian-language Telegram channel
+that covers gold, the US dollar and Bitcoin.
 Below is a news headline (with its source). Use ONLY the information in the headline.
 Never invent numbers, prices, quotes or facts that are not in the headline.
 
@@ -109,14 +117,16 @@ Headline: {title}
 Source: {source}
 
 Return JSON with these keys:
-- relevant: true only if the news can plausibly move the gold price (gold, dollar, Fed, rates,
-  inflation, jobs data, geopolitics, central banks, ETF flows). false for ads, opinion fluff,
-  jewelry shopping, or unrelated news.
+- relevant: true only if the news can plausibly move gold, the US dollar or Bitcoin
+  (Fed, rates, inflation, jobs data, geopolitics, central banks, ETF flows, crypto regulation,
+  major moves in these assets). false for ads, opinion fluff, shopping, or unrelated news.
 - headline_fa: natural, concise Persian headline, max 70 characters.
 - detail_fa: one short Persian line with the key fact from the headline.
-- why_fa: Persian, 1-2 sentences, max 160 characters, answering "why does this matter for gold?".
+- why_fa: Persian, 1-2 sentences, max 170 characters, answering "why does this matter for the market?".
   Cautious analytical tone, no financial advice, no certainty.
-- impact: "bullish", "bearish" or "neutral" (for gold).
+- gold, usd, btc: the likely short-term effect on gold, the US dollar and Bitcoin:
+  "bullish", "bearish", "neutral", or "none" if the news is not relevant to that asset.
+  At least one of them must not be "none" when relevant is true.
 """
 
 
@@ -134,9 +144,11 @@ def analyze(item):
                     "headline_fa": {"type": "STRING"},
                     "detail_fa": {"type": "STRING"},
                     "why_fa": {"type": "STRING"},
-                    "impact": {"type": "STRING", "enum": ["bullish", "bearish", "neutral"]},
+                    "gold": {"type": "STRING", "enum": ["bullish", "bearish", "neutral", "none"]},
+                    "usd": {"type": "STRING", "enum": ["bullish", "bearish", "neutral", "none"]},
+                    "btc": {"type": "STRING", "enum": ["bullish", "bearish", "neutral", "none"]},
                 },
-                "required": ["relevant", "headline_fa", "detail_fa", "why_fa", "impact"],
+                "required": ["relevant", "headline_fa", "detail_fa", "why_fa", "gold", "usd", "btc"],
             },
         },
     }
@@ -164,11 +176,25 @@ def persian_date(dt_utc):
     return fa_line, en_line
 
 
-IMPACT = {
-    "bullish": ("اثر صعودی", "#7be0a4", "rgba(123,224,164,.14)", "rgba(123,224,164,.55)"),
-    "bearish": ("اثر نزولی", "#ff8f8f", "rgba(255,143,143,.14)", "rgba(255,143,143,.55)"),
-    "neutral": ("اثر نامشخص", "#e6c77a", "rgba(230,199,122,.14)", "rgba(230,199,122,.55)"),
+STATES = {
+    "bullish": ("صعودی", "▲", "#7be0a4", "rgba(123,224,164,.14)", "rgba(123,224,164,.55)"),
+    "bearish": ("نزولی", "▼", "#ff8f8f", "rgba(255,143,143,.14)", "rgba(255,143,143,.55)"),
+    "neutral": ("نامشخص", "●", "#e6c77a", "rgba(230,199,122,.14)", "rgba(230,199,122,.55)"),
 }
+ASSETS = [("gold", "طلا"), ("usd", "دلار"), ("btc", "بیت‌کوین")]
+
+
+def badges_html(a):
+    out = []
+    for key, name in ASSETS:
+        st = STATES.get(a.get(key))
+        if not st:
+            continue
+        label, icon, color, bg, border = st
+        out.append(f'<span class="badge" style="color:{color};background:{bg};border-color:{border}">'
+                   f'{name} · {label} {icon}</span>')
+    return "".join(out)
+
 
 TEMPLATE = """<!doctype html>
 <html lang="fa" dir="rtl"><head><meta charset="utf-8">
@@ -202,8 +228,9 @@ h1{margin-top:38px;font-size:120px;font-weight:800;line-height:1.2;
   background:linear-gradient(90deg,#8a6a22,#f0d58a,#8a6a22)}
 .row{display:flex;justify-content:space-between;align-items:center}
 .kicker{color:#e6c77a;font-size:26px;font-weight:700}
-.badge{padding:13px 26px;border-radius:18px;font-size:26px;font-weight:700;
-  color:__BC__;background:__BB__;border:1.5px solid __BD__}
+.badges{margin-top:34px;display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.badges .lbl{font-size:24px;color:#aebbd8;margin-left:2px}
+.badge{padding:11px 17px;border-radius:16px;font-size:24px;font-weight:700;border:1.5px solid}
 .title{margin-top:40px;font-size:62px;font-weight:800;line-height:1.55;color:#ffffff}
 .date{margin-top:34px;font-size:27px;color:#aebbd8}
 .detail{margin-top:10px;font-size:27px;color:#aebbd8;line-height:1.7}
@@ -219,20 +246,21 @@ h1{margin-top:38px;font-size:120px;font-weight:800;line-height:1.2;
 </style></head><body>
 <div class="bg"><div class="glow1"></div><div class="glow2"></div></div>
 <div class="head">
-  <span class="pill">تحلیل لحظه‌ای بازار طلا</span>
-  <h1>نبض طلا</h1>
+  <span class="pill">تحلیل لحظه‌ای بازار</span>
+  <h1>بررسی مارکت</h1>
   <div class="meta">__FA_DATE__ · <span dir="ltr">__EN_DATE__</span> · به وقت تهران</div>
 </div>
 <div class="div"><b></b></div>
 <div class="card">
-  <div class="row"><div class="kicker">__SOURCE__</div><div class="badge">__IMPACT__</div></div>
+  <div class="row"><div class="kicker">__SOURCE__</div></div>
   <div class="title">__HEADLINE__</div>
   <div class="date">__FA_DATE__</div>
   <div class="detail">__DETAIL__</div>
   <div class="why-box">
-    <div class="q">چرا برای طلا مهم است؟</div>
+    <div class="q">چرا مهم است؟</div>
     <div class="why">__WHY__</div>
   </div>
+  <div class="badges"><span class="lbl">اثر احتمالی:</span>__BADGES__</div>
   <div class="src">منبع: __SOURCE__</div>
 </div>
 <div class="foot"><span>__HANDLE__</span></div>
@@ -247,11 +275,9 @@ def fill(template, values):
 
 def render_card(item, a, path="card.png"):
     fa_date, en_date = persian_date(item["time"])
-    label, color, bg, border = IMPACT[a["impact"]]
     page_html = fill(TEMPLATE, {
-        "BC": color, "BB": bg, "BD": border,
         "FA_DATE": fa_date, "EN_DATE": en_date,
-        "IMPACT": label,
+        "BADGES": badges_html(a),
         "SOURCE": html.escape(item["source"] or "خبرگزاری"),
         "HEADLINE": html.escape(a["headline_fa"]),
         "DETAIL": html.escape(a["detail_fa"]),
@@ -268,14 +294,38 @@ def render_card(item, a, path="card.png"):
     return path
 
 
-def send_telegram(path, caption):
+def group_target():
+    link = os.environ.get("GROUP_LINK", "").strip() or GROUP_LINK.strip()
+    if not link:
+        return None
+    m = re.search(r"t\.me/c/(\d+)/(\d+)(?:/(\d+))?", link)
+    if not m:
+        print("GROUP_LINK format not recognized:", link)
+        return None
+    chat_id = "-100" + m.group(1)
+    thread_id = m.group(2) if m.group(3) else None  # two numbers = General topic
+    return chat_id, thread_id
+
+
+def send_one(path, caption, chat_id, thread_id=None):
     url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendPhoto"
+    data = {"chat_id": chat_id, "caption": caption}
+    if thread_id:
+        data["message_thread_id"] = thread_id
     with open(path, "rb") as f:
-        r = requests.post(url, data={"chat_id": TELEGRAM_CHAT_ID, "caption": caption},
-                          files={"photo": f}, timeout=60)
+        r = requests.post(url, data=data, files={"photo": f}, timeout=60)
     if not r.ok:
-        print("Telegram error:", r.text)
-    r.raise_for_status()
+        print(f"Telegram error ({chat_id}):", r.text)
+    return r.ok
+
+
+def send_telegram(path, caption):
+    results = [send_one(path, caption, TELEGRAM_CHAT_ID)]
+    g = group_target()
+    if g:
+        results.append(send_one(path, caption, g[0], g[1]))
+    if not any(results):
+        raise RuntimeError("Telegram send failed for all targets")
 
 
 def main():
