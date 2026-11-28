@@ -16,7 +16,7 @@ from playwright.sync_api import sync_playwright
 GEMINI_API_KEY = os.environ["GEMINI_API_KEY"]
 TELEGRAM_BOT_TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
 TELEGRAM_CHAT_ID = os.environ["TELEGRAM_CHAT_ID"]
-CHANNEL_HANDLE = os.environ.get("CHANNEL_HANDLE", "@hermesforex369")
+CHANNEL_HANDLE = os.environ.get("CHANNEL_HANDLE", "@mathvortex369)
 GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
 
 MAX_AGE_HOURS = 4      # only news published in the last N hours
