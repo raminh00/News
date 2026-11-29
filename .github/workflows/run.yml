@@ -15,6 +15,10 @@ on:
           - news
           - morning
           - evening
+      force:
+        description: "تست دستی (آخر هفته و ارسال تکراری را نادیده بگیر)"
+        type: boolean
+        default: false
 
 concurrency:
   group: gold-pulse
@@ -46,6 +50,7 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          FORCE: ${{ github.event.inputs.force }}
           MODE: ${{ github.event.inputs.mode || (github.event.schedule == '30 4 * * *' && 'morning') || (github.event.schedule == '30 17 * * *' && 'evening') || 'news' }}
 
       - name: Save state
