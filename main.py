@@ -29,7 +29,7 @@ SEND_TO_CHANNEL = False
 
 MAX_AGE_HOURS = 4          # فقط خبرهای N ساعت اخیر
 MAX_POSTS_PER_RUN = 2      # حداکثر تعداد ارسال در هر اجرا
-MIN_IMPORTANCE = "medium"  # low | medium | high  (خبرهای کم‌اهمیت‌تر ارسال نمی‌شوند)
+MIN_IMPORTANCE = "high"  # low | medium | high  (خبرهای کم‌اهمیت‌تر ارسال نمی‌شوند)
 DUPLICATE_THRESHOLD = 0.55 # شباهت تیتر برای تشخیص خبر تکراری
 
 # ساعات سکوت (به وقت تهران): در این بازه فقط خبرهای «بالا» ارسال می‌شوند
