@@ -28,9 +28,16 @@ GROUP_LINK = "https://t.me/c/4322922702/1397/1398"
 SEND_TO_CHANNEL = False
 
 MAX_AGE_HOURS = 4          # فقط خبرهای N ساعت اخیر
-MAX_POSTS_PER_RUN = 3      # حداکثر تعداد ارسال در هر اجرا
-MIN_IMPORTANCE = "high"  # low | medium | high  (خبرهای کم‌اهمیت‌تر ارسال نمی‌شوند)
+MAX_POSTS_PER_RUN = 2      # حداکثر تعداد ارسال در هر اجرا
+MIN_IMPORTANCE = "medium"  # low | medium | high  (خبرهای کم‌اهمیت‌تر ارسال نمی‌شوند)
 DUPLICATE_THRESHOLD = 0.55 # شباهت تیتر برای تشخیص خبر تکراری
+
+# ساعات سکوت (به وقت تهران): در این بازه فقط خبرهای «بالا» ارسال می‌شوند
+QUIET_START = 0
+QUIET_END = 7
+
+# هشدار قبل از رویداد مهم: چند دقیقه قبل از رویداد کارت هشدار ارسال شود
+ALERT_WINDOW_MIN = 35
 
 SEEN_FILE = "seen.json"
 
@@ -66,23 +73,26 @@ def fa(n):
     return str(n).translate(FA_DIGITS)
 
 
-# ───────────────────────── حافظه‌ی اخبار دیده‌شده ─────────────────────────
+# ───────────────────────── حافظه ─────────────────────────
 def load_state():
+    base = {"ids": [], "titles": [], "posted": [], "daily": {}, "alerted": []}
     try:
         with open(SEEN_FILE, encoding="utf-8") as f:
             data = json.load(f)
         if isinstance(data, dict) and data.get("v") == 2:
-            return {"ids": list(data.get("ids", [])), "titles": list(data.get("titles", [])),
-                    "posted": list(data.get("posted", [])), "daily": dict(data.get("daily", {}))}
+            for k in base:
+                if k in data:
+                    base[k] = data[k]
     except Exception:
         pass
-    return {"ids": [], "titles": [], "posted": [], "daily": {}}
+    return base
 
 
 def save_state(state):
     with open(SEEN_FILE, "w", encoding="utf-8") as f:
         json.dump({"v": 2, "ids": state["ids"][-500:], "titles": state["titles"][-80:],
-                   "posted": state["posted"][-40:], "daily": state.get("daily", {})}, f)
+                   "posted": state["posted"][-150:], "daily": state["daily"],
+                   "alerted": state["alerted"][-100:]}, f)
 
 
 STOP = {"the", "a", "an", "of", "to", "in", "on", "for", "and", "as", "at", "by", "is", "are",
@@ -118,6 +128,14 @@ def entry_time(e):
         return None
 
 
+def clean_context(raw, title):
+    txt = re.sub(r"<[^>]+>", " ", html.unescape(raw or ""))
+    txt = re.sub(r"\s+", " ", txt).strip()
+    if not txt or norm_title(txt) == norm_title(title):
+        return ""
+    return txt[:500]
+
+
 def fetch_news():
     items, ids = [], set()
     for q in QUERIES:
@@ -130,25 +148,27 @@ def fetch_news():
             t = entry_time(e)
             if t is None:
                 continue
+            title = e.get("title", "")
             items.append({
                 "id": eid,
-                "title": e.get("title", ""),
+                "title": title,
                 "source": (e.get("source") or {}).get("title", ""),
                 "link": e.get("link", ""),
+                "context": clean_context(e.get("summary", ""), title),
                 "time": t,
             })
     items.sort(key=lambda x: x["time"], reverse=True)
     return items
 
 
-# ───────────────────────── تحلیل با جمنای ─────────────────────────
+# ───────────────────────── جمنای ─────────────────────────
 PROMPT = """You are a financial-market news analyst writing for a Persian-language Telegram channel
 that covers gold, the US dollar and Bitcoin.
-Below is a news headline (with its source). Use ONLY the information in the headline.
-Never invent numbers, prices, quotes or facts that are not in the headline.
+Below is a news headline (with its source){ctx_note}. Use ONLY the information given.
+Never invent numbers, prices, quotes or facts that are not in the text.
 
 Headline: {title}
-Source: {source}
+Source: {source}{context}
 
 Return JSON with these keys:
 - relevant: true only if the news can plausibly move gold, the US dollar or Bitcoin
@@ -158,12 +178,13 @@ Return JSON with these keys:
   large price moves; "medium" for notable developments; "low" for minor items, routine commentary
   or price-recap fluff.
 - headline_fa: natural, concise Persian headline, max 70 characters.
-- detail_fa: one short Persian line with the key fact from the headline.
+- detail_fa: one short Persian line with the key fact from the text.
 - why_fa: Persian, 1-2 sentences, max 170 characters, answering "why does this matter for the market?".
   Cautious analytical tone, no financial advice, no certainty.
 - gold, usd, btc: the likely short-term effect on gold, the US dollar and Bitcoin:
   "bullish", "bearish", "neutral", or "none" if the news is not relevant to that asset.
   At least one of them must not be "none" when relevant is true.
+- primary_asset: "gold", "usd" or "btc" - the asset most affected by this news.
 """
 
 STATE_ENUM = {"type": "STRING", "enum": ["bullish", "bearish", "neutral", "none"]}
@@ -211,59 +232,115 @@ NEWS_SCHEMA = {
         "gold": STATE_ENUM,
         "usd": STATE_ENUM,
         "btc": STATE_ENUM,
+        "primary_asset": {"type": "STRING", "enum": ["gold", "usd", "btc"]},
     },
-    "required": ["relevant", "importance", "headline_fa", "detail_fa", "why_fa", "gold", "usd", "btc"],
+    "required": ["relevant", "importance", "headline_fa", "detail_fa", "why_fa",
+                 "gold", "usd", "btc", "primary_asset"],
 }
 
 
 def analyze(item):
-    return gemini_call(PROMPT.format(title=item["title"], source=item["source"]), NEWS_SCHEMA)
+    ctx = item.get("context") or ""
+    prompt = PROMPT.format(
+        title=item["title"], source=item["source"],
+        ctx_note=" and extra context from the news feed" if ctx else "",
+        context=f"\nContext: {ctx}" if ctx else "")
+    return gemini_call(prompt, NEWS_SCHEMA)
 
 
-# ───────────────────────── قیمت‌های بازار ─────────────────────────
+# ───────────────────────── قیمت‌ها، سطوح کلیدی، ترس و طمع ─────────────────────────
 PRICE_ASSETS = [
-    ("طلا", ["XAUUSD=X", "GC=F"], 2),
-    ("دلار", ["DX-Y.NYB"], 2),
-    ("بیت‌کوین", ["BTC-USD"], 0),
+    ("gold", "طلا", ["XAUUSD=X", "GC=F"], 2),
+    ("usd", "دلار", ["DX-Y.NYB"], 2),
+    ("btc", "بیت‌کوین", ["BTC-USD"], 0),
 ]
 
 
 def fetch_prices():
     out = []
     headers = {"User-Agent": "Mozilla/5.0 (compatible; MarketBot/1.0)"}
-    for name, symbols, decimals in PRICE_ASSETS:
+    for key, name, symbols, decimals in PRICE_ASSETS:
         for sym in symbols:
             try:
-                url = f"https://query1.finance.yahoo.com/v8/finance/chart/{quote(sym, safe='=')}?range=1d&interval=1d"
+                url = (f"https://query1.finance.yahoo.com/v8/finance/chart/{quote(sym, safe='=')}"
+                       "?range=1mo&interval=1d")
                 r = requests.get(url, headers=headers, timeout=10)
                 r.raise_for_status()
-                meta = r.json()["chart"]["result"][0]["meta"]
+                res = r.json()["chart"]["result"][0]
+                meta, q, ts = res["meta"], res["indicators"]["quote"][0], res["timestamp"]
                 price = float(meta["regularMarketPrice"])
-                prev = meta.get("chartPreviousClose") or meta.get("previousClose")
-                pct = (price / float(prev) - 1) * 100 if prev else None
-                out.append({"name": name, "price": price, "pct": pct, "decimals": decimals})
+                rows = [(t, h, l, c) for t, h, l, c in zip(ts, q["high"], q["low"], q["close"])
+                        if None not in (h, l, c)]
+                closes = [x[3] for x in rows]
+                if len(closes) < 2:
+                    raise ValueError("not enough candles")
+                pct = (price / closes[-2] - 1) * 100
+                week_pct = (price / closes[-6] - 1) * 100 if len(closes) >= 6 else None
+                spark = closes[-7:-1] + [price]
+                last_day = datetime.fromtimestamp(rows[-1][0], timezone.utc).date()
+                idx = -2 if last_day == datetime.now(timezone.utc).date() else -1
+                _, ph, pl, pc = rows[idx]
+                out.append({"key": key, "name": name, "price": price, "pct": pct, "week_pct": week_pct,
+                            "decimals": decimals, "spark": spark, "prev": {"h": ph, "l": pl, "c": pc}})
                 break
             except Exception as ex:
                 print(f"Price fetch failed for {sym}: {ex}")
     return out
 
 
-def ticker_html(prices):
+def pivots(prev):
+    h, l, c = prev["h"], prev["l"], prev["c"]
+    p = (h + l + c) / 3
+    return {"S2": p - (h - l), "S1": 2 * p - h, "P": p, "R1": 2 * p - l, "R2": p + (h - l)}
+
+
+FNG_FA = {"Extreme Fear": "ترس شدید", "Fear": "ترس", "Neutral": "خنثی",
+          "Greed": "طمع", "Extreme Greed": "طمع شدید"}
+
+
+def fetch_fng():
+    try:
+        r = requests.get("https://api.alternative.me/fng/?limit=1", timeout=10)
+        r.raise_for_status()
+        d = r.json()["data"][0]
+        return int(d["value"]), FNG_FA.get(d.get("value_classification"), d.get("value_classification", ""))
+    except Exception as ex:
+        print("Fear & Greed fetch failed:", ex)
+        return None
+
+
+def spark_svg(values, color, w=96, h=38):
+    vals = [v for v in values if v is not None]
+    if len(vals) < 2:
+        return ""
+    lo, hi = min(vals), max(vals)
+    rng = (hi - lo) or 1
+    pts = [(i * (w - 8) / (len(vals) - 1) + 4, h - 5 - (v - lo) / rng * (h - 10)) for i, v in enumerate(vals)]
+    poly = " ".join(f"{x:.1f},{y:.1f}" for x, y in pts)
+    lx, ly = pts[-1]
+    return (f'<svg class="spark" viewBox="0 0 {w} {h}" width="{w}" height="{h}">'
+            f'<polyline points="{poly}" fill="none" stroke="{color}" stroke-width="2.5" '
+            f'stroke-linecap="round" stroke-linejoin="round"/>'
+            f'<circle cx="{lx:.1f}" cy="{ly:.1f}" r="3.5" fill="{color}"/></svg>')
+
+
+def tiles_html(prices, weekly=False):
     if not prices:
         return ""
     tiles = []
     for p in prices:
         price = f"{p['price']:,.{p['decimals']}f}"
-        pct = p["pct"]
+        pct = p["week_pct"] if weekly else p["pct"]
         if pct is None:
             chg, color = "", "#aebbd8"
         else:
             color = "#7be0a4" if pct >= 0 else "#ff8f8f"
             arrow = "▲" if pct >= 0 else "▼"
-            chg = f"{arrow} {abs(pct):.2f}%"
+            chg = f"{arrow} {abs(pct):.2f}%" + (" هفته" if weekly else "")
         tiles.append(f'<div class="tile"><div class="tn">{p["name"]}</div>'
                      f'<div class="tp">{price}</div>'
-                     f'<div class="tc" style="color:{color}">{chg}</div></div>')
+                     f'<div class="tc" style="color:{color}">{chg}</div>'
+                     f'{spark_svg(p.get("spark"), color)}</div>')
     return '<div class="ticker">' + "".join(tiles) + "</div>"
 
 
@@ -281,8 +358,9 @@ STATES = {
     "neutral": ("نامشخص", "●", "#e6c77a", "rgba(230,199,122,.14)", "rgba(230,199,122,.55)"),
 }
 ASSETS = [("gold", "طلا", "#طلا"), ("usd", "دلار", "#دلار"), ("btc", "بیت‌کوین", "#بیت_کوین")]
+ASSET_ICON = {"gold": "Au", "usd": "$", "btc": "₿"}
 IMPORTANCE_UI = {
-    "high": ("اهمیت بالا", "#ff9d6c"),
+    "high": ("فوری", "#ff7a59"),
     "medium": ("اهمیت متوسط", "#e6c77a"),
     "low": ("اهمیت کم", "#8fa3c7"),
 }
@@ -311,7 +389,10 @@ def accent_for(a):
 
 
 def importance_chip(a):
-    label, color = IMPORTANCE_UI.get(a.get("importance"), IMPORTANCE_UI["medium"])
+    imp = a.get("importance")
+    label, color = IMPORTANCE_UI.get(imp, IMPORTANCE_UI["medium"])
+    if imp == "high":
+        return f'<span class="chip urgent"><i></i>{label}</span>'
     return (f'<span class="chip" style="color:{color};border-color:{color}">'
             f'<i style="background:{color}"></i>{label}</span>')
 
@@ -344,21 +425,29 @@ h1{font-size:68px;font-weight:800;line-height:1.2;
 .when .t{font-family:'Roboto',sans-serif;font-size:46px;font-weight:700;color:#f6e3a6;line-height:1.1}
 .when .d{font-size:24px;color:#aebbd8;margin-top:6px;direction:rtl;text-align:left}
 .ticker{display:flex;gap:16px;margin-top:34px}
-.tile{flex:1;padding:18px 20px;border-radius:26px;border:1.5px solid rgba(230,199,122,.28);
+.tile{position:relative;flex:1;padding:18px 20px;border-radius:26px;border:1.5px solid rgba(230,199,122,.28);
   background:linear-gradient(165deg,rgba(255,255,255,.08),rgba(255,255,255,.02))}
+.tile .spark{position:absolute;left:14px;bottom:14px}
 .tn{font-size:24px;color:#e6c77a;font-weight:700}
-.tp{font-family:'Roboto',sans-serif;font-size:40px;font-weight:700;color:#fff;margin-top:6px;direction:ltr;text-align:right}
-.tc{font-family:'Roboto',sans-serif;font-size:24px;font-weight:500;margin-top:2px;direction:ltr;text-align:right}
+.tp{font-family:'Roboto',sans-serif;font-size:38px;font-weight:700;color:#fff;margin-top:6px;direction:ltr;text-align:right}
+.tc{font-family:'Roboto',sans-serif;font-size:23px;font-weight:500;margin-top:2px;direction:ltr;text-align:right}
 .card{margin-top:30px;border-radius:44px;padding:44px 46px 38px;
   background:linear-gradient(165deg,rgba(255,255,255,.10),rgba(255,255,255,.03));
   border:1.5px solid rgba(230,199,122,.35);box-shadow:0 40px 100px rgba(0,0,0,.45)}
+.card.urgent{border-color:rgba(255,122,89,.7);box-shadow:0 40px 100px rgba(0,0,0,.45),0 0 70px rgba(255,122,89,.20)}
 .card:before{content:"";position:absolute;top:0;left:60px;right:60px;height:5px;border-radius:0 0 6px 6px;
   background:linear-gradient(90deg,transparent,__ACCENT__,transparent)}
 .row{display:flex;justify-content:space-between;align-items:center}
+.kick{display:flex;align-items:center;gap:16px}
+.aicon{width:56px;height:56px;border-radius:50%;display:flex;align-items:center;justify-content:center;
+  font-family:'Roboto',sans-serif;font-size:25px;font-weight:700;color:#1b1406;
+  background:linear-gradient(160deg,#f6e3a6,#c99b3c)}
 .kicker{color:#e6c77a;font-size:26px;font-weight:700}
 .chip{display:inline-flex;align-items:center;gap:10px;padding:8px 20px;border-radius:30px;
   font-size:23px;font-weight:700;border:1.5px solid}
 .chip i{display:inline-block;width:12px;height:12px;border-radius:50%}
+.chip.urgent{background:#ff7a59;color:#1c0b05;border-color:#ff7a59;font-size:25px;padding:8px 24px}
+.chip.urgent i{background:#1c0b05}
 .title{margin-top:28px;font-size:54px;font-weight:800;line-height:1.55;color:#fff}
 .detail{margin-top:14px;font-size:26px;color:#aebbd8;line-height:1.7}
 .why-box{margin-top:30px;padding:28px 34px;border-radius:28px;background:rgba(8,20,50,.55);
@@ -385,8 +474,8 @@ h1{font-size:68px;font-weight:800;line-height:1.2;
   <div class="when"><div class="t">__TIME__</div><div class="d">__FA_DATE__ · به وقت تهران</div></div>
 </div>
 __TICKER__
-<div class="card">
-  <div class="row"><div class="kicker">__SOURCE__</div>__CHIP__</div>
+<div class="card __CARDCLS__">
+  <div class="row"><div class="kick"><span class="aicon">__ICON__</span><span class="kicker">__SOURCE__</span></div>__CHIP__</div>
   <div class="title">__HEADLINE__</div>
   <div class="detail">__DETAIL__</div>
   <div class="why-box">
@@ -411,9 +500,11 @@ def build_html(item, a, prices):
     return fill(TEMPLATE, {
         "SUB": "تحلیل لحظه‌ای بازار",
         "ACCENT": accent_for(a),
+        "CARDCLS": "urgent" if a.get("importance") == "high" else "",
+        "ICON": ASSET_ICON.get(a.get("primary_asset"), "Au"),
         "FA_DATE": fa_date,
         "TIME": time_str,
-        "TICKER": ticker_html(prices),
+        "TICKER": tiles_html(prices),
         "CHIP": importance_chip(a),
         "BADGES": badges_html(a),
         "SOURCE": html.escape(item["source"] or "خبرگزاری"),
@@ -437,13 +528,12 @@ FIT_JS = """() => {
   }
 }"""
 
-
 FIT_ZOOM_JS = """() => {
   const f = document.querySelector('.foot');
   const card = document.querySelector('.card');
   const limit = 1350 - 36;
   let z = 1, k = 0;
-  while (f.getBoundingClientRect().bottom > limit && k < 14) {
+  while (f.getBoundingClientRect().bottom > limit && k < 16) {
     z -= 0.03; k++;
     card.style.zoom = z;
   }
@@ -498,7 +588,8 @@ def send_one(path, caption, chat_id, thread_id=None, button_url=None):
 def make_caption(a):
     tags = [tag for key, _, tag in ASSETS if a.get(key) in ("bullish", "bearish", "neutral")]
     tags.append("#بررسی_مارکت")
-    return f"{a['headline_fa']}\n\n{' '.join(tags)}\n\n⚠️ این محتوا توصیه‌ی مالی نیست."
+    head = "🔴 فوری | " if a.get("importance") == "high" else ""
+    return f"{head}{a['headline_fa']}\n\n{' '.join(tags)}\n\n⚠️ این محتوا توصیه‌ی مالی نیست."
 
 
 def send_telegram(path, caption, link=None):
@@ -514,7 +605,7 @@ def send_telegram(path, caption, link=None):
         raise RuntimeError("Telegram send failed for all targets")
 
 
-# ───────────────────────── کارت‌های صبح و شب ─────────────────────────
+# ───────────────────────── کارت‌های ویژه (صبح، شب، هشدار، هفتگی) ─────────────────────────
 CALENDAR_URL = "https://nfs.faireconomy.media/ff_calendar_thisweek.json"
 IMPACT_DOT = {"High": "#ff7a59", "Medium": "#e6c77a"}
 
@@ -533,21 +624,53 @@ EXTRA_CSS = """
 .bl i{width:14px;height:14px;border-radius:50%;margin-top:18px;flex:none}
 .bl span{font-size:28px;line-height:1.6;color:#dfe6f5;font-weight:500}
 .gap{height:26px}
+.lv{padding:16px 0 22px;border-bottom:1px solid rgba(255,255,255,.08)}
+.lv:last-of-type{border-bottom:none}
+.lh{display:flex;justify-content:space-between;align-items:baseline}
+.ln{font-size:32px;font-weight:800;color:#e6c77a}
+.lp{font-family:'Roboto',sans-serif;font-size:30px;font-weight:700;color:#fff;direction:ltr}
+.lp small{font-size:22px;font-weight:500;margin-left:10px}
+.lcols{display:flex;direction:ltr;margin-top:12px}
+.lcol{flex:1;text-align:center}
+.lk{font-family:'Roboto',sans-serif;font-size:20px;font-weight:700}
+.lvv{font-family:'Roboto',sans-serif;font-size:23px;color:#dfe6f5;margin-top:2px}
+.lbar{position:relative;height:8px;border-radius:6px;margin-top:14px;direction:ltr;
+  background:linear-gradient(90deg,#3fbf86,#e6c77a 50%,#f27a7a)}
+.mk{position:absolute;top:-8px;width:6px;height:24px;border-radius:3px;margin-left:-3px;background:#fff;
+  box-shadow:0 0 12px rgba(255,255,255,.85)}
+.fng{margin-top:14px;padding:22px 28px;border-radius:26px;background:rgba(8,20,50,.55)}
+.ft{display:flex;justify-content:space-between;align-items:center}
+.fv{font-family:'Roboto',sans-serif;font-size:46px;font-weight:700;color:#f6e3a6;direction:ltr}
+.fl{font-size:28px;font-weight:700;color:#eef2fb}
+.fl small{display:block;font-size:21px;color:#9fb0d0;font-weight:400}
+.note{margin-top:14px;font-size:20px;color:#8e9bbb;line-height:1.7}
+.cd{font-size:34px;font-weight:800;color:#ff9d6c}
+.evt{margin-top:12px;font-size:56px;font-weight:800;line-height:1.5;color:#fff}
+.evm{margin-top:6px;font-size:26px;color:#aebbd8}
+.fp{display:flex;gap:16px;margin-top:26px}
+.fp div{flex:1;padding:16px 22px;border-radius:22px;border:1.5px solid rgba(230,199,122,.3);background:rgba(255,255,255,.05)}
+.fp b{display:block;font-size:22px;color:#e6c77a;font-weight:700}
+.fp span{display:block;font-family:'Roboto',sans-serif;font-size:38px;font-weight:700;color:#fff;direction:ltr;text-align:right}
 """
 
-_card_start = TEMPLATE.index('<div class="card">')
+_card_start = TEMPLATE.index('<div class="card')
 _foot_start = TEMPLATE.index('<div class="foot">')
 TEMPLATE2 = (TEMPLATE[:_card_start] + '<div class="card">__CARDBODY__</div>\n' + TEMPLATE[_foot_start:]
              ).replace("</style>", EXTRA_CSS + "</style>")
 
 
-def build_extra_html(sub, body, now):
+def build_extra_html(sub, body, now, ticker=""):
     fa_date, time_str = persian_date(now)
     return fill(TEMPLATE2, {
         "SUB": sub, "ACCENT": "#e6c77a", "FA_DATE": fa_date, "TIME": time_str,
-        "TICKER": ticker_html(fetch_prices()), "CARDBODY": body,
-        "HANDLE": html.escape(CHANNEL_HANDLE),
+        "TICKER": ticker, "CARDBODY": body, "HANDLE": html.escape(CHANNEL_HANDLE),
     })
+
+
+def post_extra(sub, body, now, caption, path, ticker=""):
+    page = build_extra_html(sub, body, now, ticker)
+    screenshot(page, path, FIT_ZOOM_JS)
+    send_telegram(path, caption)
 
 
 def is_manual():
@@ -559,7 +682,8 @@ def market_closed_day(now):
     return now.weekday() in (5, 6)  # شنبه و یکشنبه
 
 
-def fetch_calendar(today):
+# ── تقویم اقتصادی
+def load_calendar():
     r = requests.get(CALENDAR_URL, headers={"User-Agent": "Mozilla/5.0 (compatible; MarketBot/1.0)"},
                      timeout=20)
     r.raise_for_status()
@@ -569,8 +693,6 @@ def fetch_calendar(today):
             dt = datetime.fromisoformat(e["date"]).astimezone(TEHRAN)
         except Exception:
             continue
-        if dt.date() != today.date():
-            continue
         imp, cur = e.get("impact"), e.get("country", "")
         if imp not in IMPACT_DOT:
             continue
@@ -578,24 +700,17 @@ def fetch_calendar(today):
             continue
         out.append({"dt": dt, "cur": cur, "title": e.get("title", ""), "impact": imp,
                     "forecast": e.get("forecast") or "", "previous": e.get("previous") or ""})
-    out.sort(key=lambda x: (x["dt"], 0 if x["impact"] == "High" else 1))
-    return out[:6]
+    out.sort(key=lambda x: x["dt"])
+    return out
 
 
-def run_morning():
-    now = datetime.now(TEHRAN)
-    if market_closed_day(now) and not is_manual():
-        print("Weekend, skipping morning card.")
-        return
-    state = load_state()
-    today = now.strftime("%Y-%m-%d")
-    if not is_manual() and state["daily"].get("morning") == today:
-        print("Morning card already posted today.")
-        return
-    events = fetch_calendar(now)
-    if not events:
-        print("No important events today, skipping morning card.")
-        return
+def pick_today(cal, now):
+    today = [e for e in cal if e["dt"].date() == now.date()]
+    today.sort(key=lambda x: (0 if x["impact"] == "High" else 1, x["dt"]))
+    return sorted(today[:6], key=lambda x: x["dt"])
+
+
+def send_calendar_card(now, events, prices):
     lines = "\n".join(f"{i}. [{e['cur']}] {e['title']} (impact {e['impact']}, forecast {e['forecast'] or '-'}, "
                       f"previous {e['previous'] or '-'})" for i, e in enumerate(events))
     prompt = ("You are a macro analyst for a Persian-language market channel covering gold, the US dollar "
@@ -625,15 +740,103 @@ def run_morning():
     body = ('<div class="sect">رویدادهای مهم امروز (به وقت تهران)</div>' + "".join(rows) +
             '<div class="why-box" style="margin-top:22px"><div class="q">نکته‌ی امروز</div>'
             f'<div class="why" style="font-size:31px">{html.escape(res["tip_fa"])}</div></div>')
-    page = build_extra_html("برنامه‌ی امروز بازار", body, now)
-    path = screenshot(page, "morning.png", FIT_ZOOM_JS)
-    caption = "برنامه‌ی امروز بازار\n\n#تقویم_اقتصادی #طلا #دلار #بیت_کوین #بررسی_مارکت\n\n⚠️ این محتوا توصیه‌ی مالی نیست."
-    send_telegram(path, caption)
-    state["daily"]["morning"] = today
-    save_state(state)
-    print("Posted morning card.")
+    caption = ("برنامه‌ی امروز بازار\n\n#تقویم_اقتصادی #طلا #دلار #بیت_کوین #بررسی_مارکت\n\n"
+               "⚠️ این محتوا توصیه‌ی مالی نیست.")
+    post_extra("برنامه‌ی امروز بازار", body, now, caption, "morning.png", tiles_html(prices))
+    print("Posted calendar card.")
+    return True
 
 
+# ── سطوح کلیدی و ترس و طمع
+def fmt_price(v, decimals):
+    return f"{v:,.{decimals}f}"
+
+
+def marker_x(price, vals):
+    if price <= vals[0]:
+        return 4.0
+    if price >= vals[-1]:
+        return 96.0
+    for i in range(len(vals) - 1):
+        if vals[i] <= price < vals[i + 1]:
+            f = (price - vals[i]) / ((vals[i + 1] - vals[i]) or 1)
+            return 10 + (i + f) * 20
+    return 50.0
+
+
+def level_block(p):
+    lv = pivots(p["prev"])
+    order = [("S2", "#7be0a4"), ("S1", "#7be0a4"), ("P", "#e6c77a"), ("R1", "#ff8f8f"), ("R2", "#ff8f8f")]
+    vals = [lv[k] for k, _ in order]
+    cols = "".join(f'<div class="lcol"><div class="lk" style="color:{c}">{k}</div>'
+                   f'<div class="lvv">{fmt_price(lv[k], p["decimals"])}</div></div>' for k, c in order)
+    pct = p["pct"]
+    color = "#7be0a4" if pct >= 0 else "#ff8f8f"
+    chg = f'<small style="color:{color}">{"▲" if pct >= 0 else "▼"} {abs(pct):.2f}%</small>'
+    x = marker_x(p["price"], vals)
+    return (f'<div class="lv"><div class="lh"><span class="ln">{p["name"]}</span>'
+            f'<span class="lp">{fmt_price(p["price"], p["decimals"])}{chg}</span></div>'
+            f'<div class="lcols">{cols}</div>'
+            f'<div class="lbar"><div class="mk" style="left:{x:.1f}%"></div></div></div>')
+
+
+def fng_block(fng):
+    if not fng:
+        return ""
+    value, label = fng
+    return ('<div class="fng"><div class="ft">'
+            f'<div class="fl">شاخص ترس و طمع بیت‌کوین<small>{html.escape(label)}</small></div>'
+            f'<div class="fv">{value}<span style="font-size:24px;color:#9fb0d0"> / 100</span></div></div>'
+            '<div class="lbar" style="background:linear-gradient(90deg,#f27a7a,#e6c77a 50%,#3fbf86)">'
+            f'<div class="mk" style="left:{max(2, min(98, value))}%"></div></div></div>')
+
+
+def send_levels_card(now, prices):
+    usable = [p for p in prices if p.get("prev")]
+    if not usable:
+        print("No price data for levels card.")
+        return False
+    body = ('<div class="sect">سطوح کلیدی امروز</div>' + "".join(level_block(p) for p in usable) +
+            fng_block(fetch_fng()) +
+            '<div class="note">حمایت (S) · محوری (P) · مقاومت (R). سطوح از بالا، پایین و بسته‌شدن '
+            'دیروز (پیوت کلاسیک) محاسبه شده‌اند و پیش‌بینی قیمت نیستند.</div>')
+    caption = ("سطوح کلیدی امروز\n\n#سطوح_کلیدی #حمایت_مقاومت #طلا #دلار #بیت_کوین #بررسی_مارکت\n\n"
+               "⚠️ این محتوا توصیه‌ی مالی نیست.")
+    post_extra("سطوح کلیدی امروز", body, now, caption, "levels.png")
+    print("Posted levels card.")
+    return True
+
+
+def run_morning():
+    now = datetime.now(TEHRAN)
+    if market_closed_day(now) and not is_manual():
+        print("Weekend, skipping morning cards.")
+        return
+    state = load_state()
+    today = now.strftime("%Y-%m-%d")
+    if not is_manual() and state["daily"].get("morning") == today:
+        print("Morning cards already posted today.")
+        return
+    prices = fetch_prices()
+    sent = False
+    try:
+        events = pick_today(load_calendar(), now)
+        if events:
+            sent = send_calendar_card(now, events, prices) or sent
+        else:
+            print("No important events today, skipping calendar card.")
+    except Exception as ex:
+        print("Calendar card failed:", ex)
+    try:
+        sent = send_levels_card(now, prices) or sent
+    except Exception as ex:
+        print("Levels card failed:", ex)
+    if sent:
+        state["daily"]["morning"] = today
+        save_state(state)
+
+
+# ── جمع‌بندی شب
 def run_evening():
     now = datetime.now(TEHRAN)
     if market_closed_day(now) and not is_manual():
@@ -652,7 +855,7 @@ def run_evening():
         print("Nothing to summarize, skipping evening card.")
         return
     price_lines = ", ".join(f"{p['name']} {p['price']:,.{p['decimals']}f} "
-                            f"({p['pct']:+.2f}%)" for p in prices if p["pct"] is not None) or "unavailable"
+                            f"({p['pct']:+.2f}%)" for p in prices) or "unavailable"
     news_lines = "\n".join(f"- {p['h']}" for p in posted[:6]) or "- (no major headlines were posted today)"
     prompt = ("You are a market analyst for a Persian-language channel covering gold, the US dollar and "
               "Bitcoin. Write today's wrap-up using ONLY the data below.\n"
@@ -673,20 +876,127 @@ def run_evening():
         body += '<div class="gap"></div><div class="sect">مهم‌ترین خبرهای امروز</div>' + bullets
     body += ('<div class="why-box" style="margin-top:22px"><div class="q">نگاه فردا</div>'
              f'<div class="why" style="font-size:31px">{html.escape(res["watch_fa"])}</div></div>')
-    page = build_extra_html("جمع‌بندی بازار امروز", body, now)
-    path = screenshot(page, "evening.png", FIT_ZOOM_JS)
-    caption = "جمع‌بندی بازار امروز\n\n#جمع_بندی #طلا #دلار #بیت_کوین #بررسی_مارکت\n\n⚠️ این محتوا توصیه‌ی مالی نیست."
-    send_telegram(path, caption)
+    caption = ("جمع‌بندی بازار امروز\n\n#جمع_بندی #طلا #دلار #بیت_کوین #بررسی_مارکت\n\n"
+               "⚠️ این محتوا توصیه‌ی مالی نیست.")
+    post_extra("جمع‌بندی بازار امروز", body, now, caption, "evening.png", tiles_html(prices))
     state["daily"]["evening"] = today
     save_state(state)
     print("Posted evening card.")
 
 
-# ───────────────────────── اجرای اصلی ─────────────────────────
+# ── هشدار قبل از رویداد مهم
+def run_alert():
+    now = datetime.now(TEHRAN)
+    if market_closed_day(now) and not is_manual():
+        print("Weekend, skipping alerts.")
+        return
+    state = load_state()
+    cal = [e for e in load_calendar() if e["impact"] == "High"]
+    upcoming = []
+    for e in cal:
+        minutes = (e["dt"] - now).total_seconds() / 60
+        key = f"{e['dt'].isoformat()}|{e['cur']}|{e['title']}"
+        if minutes <= 0:
+            continue
+        if is_manual() or (minutes <= ALERT_WINDOW_MIN and key not in state["alerted"]):
+            upcoming.append((minutes, key, e))
+    if not upcoming:
+        print("No event to alert about right now.")
+        return
+    minutes, key, e = sorted(upcoming, key=lambda x: x[0])[0]
+    prompt = ("You are a macro analyst for a Persian-language market channel covering gold, the US dollar "
+              "and Bitcoin. An important economic event is about to be released:\n"
+              f"[{e['cur']}] {e['title']} (forecast {e['forecast'] or '-'}, previous {e['previous'] or '-'}).\n\n"
+              "Return JSON: title_fa = short natural Persian name of the event; "
+              "explain_fa = one Persian sentence (max 120 characters) saying what this indicator measures; "
+              "reaction_fa = 1-2 Persian sentences (max 190 characters) describing how gold, the dollar and "
+              "Bitcoin usually react when the actual number comes in above or below the forecast "
+              "(a general relationship only). Do NOT predict the result, no financial advice, no invented numbers.")
+    schema = {"type": "OBJECT", "properties": {"title_fa": {"type": "STRING"}, "explain_fa": {"type": "STRING"},
+              "reaction_fa": {"type": "STRING"}}, "required": ["title_fa", "explain_fa", "reaction_fa"]}
+    res = gemini_call(prompt, schema)
+    mins = max(1, round(minutes))
+    when = f"حدود {fa(mins)} دقیقه دیگر" if mins < 120 else f"ساعت {fa(e['dt'].strftime('%H:%M'))}"
+    fp = ""
+    if e["forecast"] or e["previous"]:
+        fp = ('<div class="fp">'
+              f'<div><b>پیش‌بینی بازار</b><span>{html.escape(e["forecast"] or "-")}</span></div>'
+              f'<div><b>مقدار قبلی</b><span>{html.escape(e["previous"] or "-")}</span></div></div>')
+    body = (f'<div class="cd">⏰ {when}</div>'
+            f'<div class="evt">{html.escape(res["title_fa"])}</div>'
+            f'<div class="evm">{html.escape(e["cur"])} · ساعت {fa(e["dt"].strftime("%H:%M"))} به وقت تهران</div>'
+            f'{fp}'
+            '<div class="why-box" style="margin-top:28px;border-right-color:#ff9d6c">'
+            '<div class="q">این گزارش چیست؟</div>'
+            f'<div class="why" style="font-size:31px">{html.escape(res["explain_fa"])}</div></div>'
+            '<div class="why-box" style="margin-top:20px"><div class="q">واکنش معمول بازار</div>'
+            f'<div class="why" style="font-size:31px">{html.escape(res["reaction_fa"])}</div></div>')
+    caption = (f"🔔 هشدار رویداد مهم | {res['title_fa']}\n\n"
+               "#هشدار #تقویم_اقتصادی #طلا #دلار #بیت_کوین #بررسی_مارکت\n\n⚠️ این محتوا توصیه‌ی مالی نیست.")
+    post_extra("هشدار رویداد مهم", body, now, caption, "alert.png", tiles_html(fetch_prices()))
+    state["alerted"].append(key)
+    save_state(state)
+    print("Posted alert for:", e["title"])
+
+
+# ── جمع‌بندی هفتگی
+def run_weekly():
+    now = datetime.now(TEHRAN)
+    if now.weekday() != 4 and not is_manual():  # جمعه
+        print("Not Friday, skipping weekly card.")
+        return
+    state = load_state()
+    today = now.strftime("%Y-%m-%d")
+    if not is_manual() and state["daily"].get("weekly") == today:
+        print("Weekly card already posted today.")
+        return
+    prices = fetch_prices()
+    since = (now - timedelta(days=7)).strftime("%Y-%m-%d")
+    week = [p for p in state["posted"] if p.get("d", "") >= since]
+    rank = {"high": 0, "medium": 1, "low": 2}
+    week.sort(key=lambda p: rank.get(p.get("i"), 1))
+    if not prices and not week:
+        print("Nothing to summarize for the week.")
+        return
+    price_lines = ", ".join(f"{p['name']} {p['week_pct']:+.2f}% this week" for p in prices
+                            if p.get("week_pct") is not None) or "unavailable"
+    news_lines = "\n".join(f"- {p['h']}" for p in week[:8]) or "- (no major headlines were posted this week)"
+    prompt = ("You are a market analyst for a Persian-language channel covering gold, the US dollar and "
+              "Bitcoin. Write the weekly wrap-up using ONLY the data below.\n"
+              f"Weekly price changes: {price_lines}\nHeadlines posted this week:\n{news_lines}\n\n"
+              "Return JSON: summary_fa = 3 Persian sentences (max 380 characters) summarizing the week; "
+              "watch_fa = one Persian sentence (max 150 characters) on what to keep an eye on next week, "
+              "kept general (no invented scheduled events or numbers). No financial advice, no invented facts.")
+    schema = {"type": "OBJECT", "properties": {"summary_fa": {"type": "STRING"},
+              "watch_fa": {"type": "STRING"}}, "required": ["summary_fa", "watch_fa"]}
+    res = gemini_call(prompt, schema)
+    dots = {"high": "#ff7a59", "medium": "#e6c77a", "low": "#8fa3c7"}
+    bullets = "".join(f'<div class="bl"><i style="background:{dots.get(p.get("i"), "#e6c77a")}"></i>'
+                      f'<span>{html.escape(p["h"])}</span></div>' for p in week[:3])
+    body = ('<div class="sect">عملکرد هفته</div>' + tiles_html(prices, weekly=True) +
+            '<div class="gap"></div><div class="sect">خلاصه‌ی هفته</div>'
+            f'<div class="sumtxt" style="font-size:31px">{html.escape(res["summary_fa"])}</div>')
+    if bullets:
+        body += '<div class="gap"></div><div class="sect">مهم‌ترین خبرهای هفته</div>' + bullets
+    body += ('<div class="why-box" style="margin-top:20px"><div class="q">نگاه هفته‌ی آینده</div>'
+             f'<div class="why" style="font-size:30px">{html.escape(res["watch_fa"])}</div></div>')
+    caption = ("جمع‌بندی هفتگی بازار\n\n#جمع_بندی_هفتگی #طلا #دلار #بیت_کوین #بررسی_مارکت\n\n"
+               "⚠️ این محتوا توصیه‌ی مالی نیست.")
+    post_extra("جمع‌بندی هفتگی بازار", body, now, caption, "weekly.png")
+    state["daily"]["weekly"] = today
+    save_state(state)
+    print("Posted weekly card.")
+
+
+# ───────────────────────── اجرای اصلی (خبرها) ─────────────────────────
 def main():
     state = load_state()
+    now = datetime.now(TEHRAN)
     cutoff = datetime.now(timezone.utc) - timedelta(hours=MAX_AGE_HOURS)
     min_rank = IMPORTANCE_RANK[MIN_IMPORTANCE]
+    if QUIET_START <= now.hour < QUIET_END:
+        min_rank = IMPORTANCE_RANK["high"]
+        print("Quiet hours: only high-importance news.")
     posted = 0
 
     for item in fetch_news():
@@ -718,7 +1028,7 @@ def main():
         path = render_card(item, a, prices)
         send_telegram(path, make_caption(a), item.get("link"))
         state["posted"].append({
-            "d": datetime.now(TEHRAN).strftime("%Y-%m-%d"), "h": a["headline_fa"],
+            "d": now.strftime("%Y-%m-%d"), "h": a["headline_fa"],
             "i": a.get("importance", "medium"),
             "gold": a.get("gold"), "usd": a.get("usd"), "btc": a.get("btc"),
         })
@@ -736,5 +1046,9 @@ if __name__ == "__main__":
         run_morning()
     elif mode == "evening":
         run_evening()
+    elif mode == "alert":
+        run_alert()
+    elif mode == "weekly":
+        run_weekly()
     else:
         sys.exit(main())
