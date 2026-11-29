@@ -4,6 +4,7 @@ import json
 import os
 import re
 import sys
+import time
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from urllib.parse import quote
@@ -175,19 +176,27 @@ def gemini_call(prompt, schema):
         "generationConfig": {"responseMimeType": "application/json", "temperature": 0.3,
                              "responseSchema": schema},
     }
-    models = [_working_model] if _working_model else MODEL_CANDIDATES
+    models = ([_working_model] if _working_model else []) + [m for m in MODEL_CANDIDATES if m != _working_model]
     last = ""
     for model in models:
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-        r = requests.post(url, json=body, headers={"x-goog-api-key": GEMINI_API_KEY}, timeout=60)
-        if r.status_code in (400, 403, 404):
-            last = f"{model}: HTTP {r.status_code} {r.text[:200]}"
-            print("Model not usable:", last)
-            continue
-        r.raise_for_status()
-        _working_model = model
-        text = r.json()["candidates"][0]["content"]["parts"][0]["text"]
-        return json.loads(text)
+        for attempt in (1, 2):
+            r = requests.post(url, json=body, headers={"x-goog-api-key": GEMINI_API_KEY}, timeout=60)
+            if r.status_code in (429, 500, 502, 503, 504):  # موقت: کمی صبر و تلاش دوباره
+                last = f"{model}: HTTP {r.status_code}"
+                print("Gemini temporary error:", last)
+                if attempt == 1:
+                    time.sleep(5)
+                    continue
+                break
+            if r.status_code in (400, 403, 404):
+                last = f"{model}: HTTP {r.status_code} {r.text[:200]}"
+                print("Model not usable:", last)
+                break
+            r.raise_for_status()
+            _working_model = model
+            text = r.json()["candidates"][0]["content"]["parts"][0]["text"]
+            return json.loads(text)
     raise ModelUnavailable(last)
 
 
@@ -225,7 +234,7 @@ def fetch_prices():
     for name, symbols, decimals in PRICE_ASSETS:
         for sym in symbols:
             try:
-                url = f"https://query1.finance.yahoo.com/v8/finance/chart/{quote(sym)}?range=1d&interval=1d"
+                url = f"https://query1.finance.yahoo.com/v8/finance/chart/{quote(sym, safe='=')}?range=1d&interval=1d"
                 r = requests.get(url, headers=headers, timeout=10)
                 r.raise_for_status()
                 meta = r.json()["chart"]["result"][0]["meta"]
