@@ -39,6 +39,34 @@ QUIET_END = 7
 # هشدار قبل از رویداد مهم: چند دقیقه قبل از رویداد کارت هشدار ارسال شود
 ALERT_WINDOW_MIN = 35
 
+# گروه مدیریت (فقط شما و ربات): هشدار سلامت ربات به اینجا می‌آید
+ADMIN_LINK = "https://t.me/c/6090175685/3"
+STALE_HOURS = 8   # اگر در ساعات کاری روزهای هفته N ساعت هیچ کارتی ارسال نشد، به شما اطلاع بده
+
+# حرکت ناگهانی قیمت: درصد تغییر در یک ساعت
+SPIKE_THRESHOLDS = {"gold": 1.0, "usd": 0.5, "btc": 3.0}
+SPIKE_COOLDOWN_H = 3
+
+# منابع خبر: منابع معتبر اولویت دارند و منابع ضعیف حذف می‌شوند
+TRUSTED_SOURCES = [
+    "reuters", "bloomberg", "cnbc", "financial times", "wall street journal", "wsj",
+    "associated press", "ap news", "marketwatch", "barron", "yahoo finance", "fxstreet", "kitco",
+    "coindesk", "the block", "cointelegraph", "investing.com", "forbes", "bbc", "guardian",
+    "new york times", "federal reserve", "ecb", "european central bank", "fox business",
+]
+BLOCKED_SOURCES = [
+    "cryptonews", "coinpedia", "coinrepublic", "zycrypto", "crypto news flash", "newsbtc",
+    "u.today", "ambcrypto", "the market periodical", "bitcoinist",
+]
+CLICKBAIT = [
+    r"price prediction", r"predicted to", r"\bwill (?:hit|reach|soar|explode)\b", r"how to buy",
+    r"\b(?:top|best) \d+\b", r"sponsored", r"press release", r"you won'?t believe",
+]
+OFFICIAL_FEEDS = [
+    ("Federal Reserve", "https://www.federalreserve.gov/feeds/press_all.xml"),
+    ("ECB", "https://www.ecb.europa.eu/rss/press.html"),
+]
+
 SEEN_FILE = "seen.json"
 
 QUERIES = [
@@ -69,13 +97,17 @@ class ModelUnavailable(Exception):
     pass
 
 
+SENT_ANY = False
+
+
 def fa(n):
     return str(n).translate(FA_DIGITS)
 
 
 # ───────────────────────── حافظه ─────────────────────────
 def load_state():
-    base = {"ids": [], "titles": [], "posted": [], "daily": {}, "alerted": []}
+    base = {"ids": [], "titles": [], "posted": [], "daily": {}, "alerted": [],
+            "resulted": [], "spiked": {}, "health": {}, "last_sent": ""}
     try:
         with open(SEEN_FILE, encoding="utf-8") as f:
             data = json.load(f)
@@ -89,10 +121,14 @@ def load_state():
 
 
 def save_state(state):
+    if SENT_ANY:
+        state["last_sent"] = datetime.now(timezone.utc).isoformat()
     with open(SEEN_FILE, "w", encoding="utf-8") as f:
         json.dump({"v": 2, "ids": state["ids"][-500:], "titles": state["titles"][-80:],
                    "posted": state["posted"][-150:], "daily": state["daily"],
-                   "alerted": state["alerted"][-100:]}, f)
+                   "alerted": state["alerted"][-100:], "resulted": state["resulted"][-100:],
+                   "spiked": state["spiked"], "health": state["health"],
+                   "last_sent": state["last_sent"]}, f)
 
 
 STOP = {"the", "a", "an", "of", "to", "in", "on", "for", "and", "as", "at", "by", "is", "are",
@@ -136,6 +172,36 @@ def clean_context(raw, title):
     return txt[:500]
 
 
+def is_trusted(source):
+    src = (source or "").lower()
+    return any(t in src for t in TRUSTED_SOURCES)
+
+
+def is_blocked(item):
+    src = (item.get("source") or "").lower()
+    if any(b in src for b in BLOCKED_SOURCES):
+        return True
+    title = item.get("title", "").lower()
+    return any(re.search(p, title) for p in CLICKBAIT)
+
+
+def fetch_official():
+    out = []
+    for name, url in OFFICIAL_FEEDS:
+        try:
+            for e in feedparser.parse(url).entries[:15]:
+                t = entry_time(e)
+                if t is None:
+                    continue
+                title = e.get("title", "")
+                out.append({"id": entry_id(e), "title": title, "source": name, "link": e.get("link", ""),
+                            "context": clean_context(e.get("summary", ""), title), "time": t,
+                            "official": True})
+        except Exception as ex:
+            print(f"Official feed failed ({name}):", type(ex).__name__)
+    return out
+
+
 def fetch_news():
     items, ids = [], set()
     for q in QUERIES:
@@ -157,7 +223,13 @@ def fetch_news():
                 "context": clean_context(e.get("summary", ""), title),
                 "time": t,
             })
-    items.sort(key=lambda x: x["time"], reverse=True)
+    for it in fetch_official():
+        if it["id"] not in ids:
+            ids.add(it["id"])
+            items.append(it)
+    # منابع رسمی و معتبر اول، بعد بقیه؛ در هر گروه جدیدترین اول
+    items.sort(key=lambda x: (0 if (x.get("official") or is_trusted(x["source"])) else 1,
+                              -x["time"].timestamp()))
     return items
 
 
@@ -371,18 +443,23 @@ CAT = {
     "alert": "#ff9d4d",     # نارنجی: هشدار رویداد
     "evening": "#e879b9",   # سرخابی: جمع‌بندی شب
     "weekly": "#dfe7ff",    # نقره‌ای: جمع‌بندی هفتگی
+    "result": "#c8e64a",    # لیمویی: نتیجه‌ی گزارش
+    "spike": "#ff4d4f",     # قرمز: حرکت ناگهانی قیمت
 }
 CAT_LABEL = {
     "low": "اهمیت کم", "medium": "اهمیت متوسط", "high": "اهمیت بالا", "breaking": "فوری",
     "morning": "برنامه‌ی امروز", "levels": "سطوح کلیدی", "alert": "هشدار رویداد",
     "evening": "جمع‌بندی شب", "weekly": "جمع‌بندی هفتگی",
+    "result": "نتیجه‌ی گزارش", "spike": "حرکت ناگهانی قیمت",
 }
 CAT_EMOJI = {
     "low": "⚪", "medium": "🔵", "high": "🟡", "breaking": "🔴",
     "morning": "🟢", "levels": "🟣", "alert": "🟠", "evening": "🌸", "weekly": "💠",
+    "result": "📊", "spike": "⚡",
 }
 CAT_TEXT = {k: "#0a1330" for k in CAT}
 CAT_TEXT["breaking"] = "#ffffff"
+CAT_TEXT["spike"] = "#ffffff"
 IMPORTANCE_UI = {
     "breaking": ("فوری", CAT["breaking"]),
     "high": ("اهمیت بالا", CAT["high"]),
@@ -591,17 +668,51 @@ def render_card(item, a, prices, path="card.png"):
 
 
 # ───────────────────────── ارسال به تلگرام ─────────────────────────
+def parse_tg_link(link):
+    m = re.search(r"t\.me/c/(\d+)/(\d+)(?:/(\d+))?", link or "")
+    if not m:
+        return None
+    return "-100" + m.group(1), (m.group(2) if m.group(3) else None)
+
+
 def group_target():
     link = os.environ.get("GROUP_LINK", "").strip() or GROUP_LINK.strip()
     if not link:
         return None
-    m = re.search(r"t\.me/c/(\d+)/(\d+)(?:/(\d+))?", link)
-    if not m:
-        print("GROUP_LINK format not recognized:", link)
-        return None
-    chat_id = "-100" + m.group(1)
-    thread_id = m.group(2) if m.group(3) else None
-    return chat_id, thread_id
+    t = parse_tg_link(link)
+    if not t:
+        print("GROUP_LINK format not recognized")
+    return t
+
+
+def notify_admin(text):
+    """پیام خصوصی به گروه مدیریت (بدون افشای توکن‌ها)."""
+    t = parse_tg_link(os.environ.get("ADMIN_LINK", "").strip() or ADMIN_LINK)
+    if not t:
+        return
+    for secret in (TELEGRAM_BOT_TOKEN, GEMINI_API_KEY):
+        if secret:
+            text = text.replace(secret, "***")
+    data = {"chat_id": t[0], "text": text[:3500]}
+    if t[1]:
+        data["message_thread_id"] = t[1]
+    try:
+        requests.post(f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage", data=data, timeout=20)
+    except Exception as ex:
+        print("Admin notify failed:", type(ex).__name__)
+
+
+def health_notify(state, key, text, cooldown_h=3):
+    last = state["health"].get(key)
+    now = datetime.now(timezone.utc)
+    if last:
+        try:
+            if (now - datetime.fromisoformat(last)).total_seconds() / 3600 < cooldown_h:
+                return
+        except Exception:
+            pass
+    notify_admin(text)
+    state["health"][key] = now.isoformat()
 
 
 def send_one(path, caption, chat_id, thread_id=None, button_url=None):
@@ -638,6 +749,8 @@ def send_telegram(path, caption, link=None):
         raise RuntimeError("No Telegram target: set GROUP_LINK in main.py (or SEND_TO_CHANNEL = True)")
     if not any(results):
         raise RuntimeError("Telegram send failed for all targets")
+    global SENT_ANY
+    SENT_ANY = True
 
 
 # ───────────────────────── کارت‌های ویژه (صبح، شب، هشدار، هفتگی) ─────────────────────────
@@ -698,7 +811,7 @@ def build_extra_html(sub, body, now, ticker="", cat="morning", band=None):
     fa_date, time_str = persian_date(now)
     return fill(TEMPLATE2, {
         "SUB": sub, "CAT": CAT[cat], "CATT": CAT_TEXT[cat], "BAND": band or CAT_LABEL[cat],
-        "BANDCLS": "", "FA_DATE": fa_date, "TIME": time_str,
+        "BANDCLS": "breaking" if cat == "spike" else "", "FA_DATE": fa_date, "TIME": time_str,
         "TICKER": ticker, "CARDBODY": body, "HANDLE": html.escape(CHANNEL_HANDLE),
     })
 
@@ -735,7 +848,8 @@ def load_calendar():
         if cur != "USD" and imp != "High":
             continue
         out.append({"dt": dt, "cur": cur, "title": e.get("title", ""), "impact": imp,
-                    "forecast": e.get("forecast") or "", "previous": e.get("previous") or ""})
+                    "forecast": e.get("forecast") or "", "previous": e.get("previous") or "",
+                    "actual": e.get("actual") or ""})
     out.sort(key=lambda x: x["dt"])
     return out
 
@@ -920,14 +1034,99 @@ def run_evening():
     print("Posted evening card.")
 
 
+# ── دادهٔ لحظه‌ای و نتیجهٔ گزارش‌ها
+ACTUAL_URL = "https://nfs.faireconomy.media/ff_calendar_thisweek.xml"
+UA = {"User-Agent": "Mozilla/5.0 (compatible; MarketBot/1.0)"}
+
+
+def fetch_intraday(key):
+    """کندل‌های ۵ دقیقه‌ای دو روز اخیر: [(timestamp, close), ...]"""
+    for k, name, symbols, decimals in PRICE_ASSETS:
+        if k != key:
+            continue
+        for sym in symbols:
+            try:
+                url = (f"https://query1.finance.yahoo.com/v8/finance/chart/{quote(sym, safe='=')}"
+                       "?range=2d&interval=5m")
+                r = requests.get(url, headers=UA, timeout=10)
+                r.raise_for_status()
+                res = r.json()["chart"]["result"][0]
+                rows = [(t, c) for t, c in zip(res["timestamp"], res["indicators"]["quote"][0]["close"])
+                        if c is not None]
+                if len(rows) >= 12:
+                    return rows
+            except Exception as ex:
+                print(f"Intraday fetch failed for {sym}:", type(ex).__name__)
+    return []
+
+
+def move_since(rows, since_ts):
+    """درصد تغییر از لحظهٔ since_ts تا آخرین کندل + نقاط نمودار."""
+    if not rows:
+        return None
+    before = [r for r in rows if r[0] <= since_ts]
+    start = before[-1][1] if before else rows[0][1]
+    last = rows[-1][1]
+    spark = [c for t, c in rows if t >= since_ts - 1800][-24:]
+    return {"pct": (last / start - 1) * 100, "start": start, "last": last, "spark": spark}
+
+
+def num(s):
+    m = re.search(r"-?\d+(?:\.\d+)?", (s or "").replace(",", ""))
+    return float(m.group()) if m else None
+
+
+def fetch_actuals():
+    import xml.etree.ElementTree as ET
+    r = requests.get(ACTUAL_URL, headers=UA, timeout=20)
+    r.raise_for_status()
+    out = {}
+    for ev in ET.fromstring(r.content).iter("event"):
+        title = (ev.findtext("title") or "").strip()
+        cur = (ev.findtext("country") or "").strip()
+        actual = (ev.findtext("actual") or "").strip()
+        date = (ev.findtext("date") or "").strip()
+        if title and actual:
+            out.setdefault((title, cur), []).append((date, actual))
+    return out
+
+
+def find_actual(e, actuals):
+    if e.get("actual"):
+        return e["actual"]
+    cands = actuals.get((e["title"], e["cur"]), [])
+    if not cands:
+        return ""
+    target = e["dt"].astimezone(timezone.utc).date()
+    best, best_gap = "", 99
+    for date, val in cands:
+        try:
+            d = datetime.strptime(date, "%m-%d-%Y").date()
+        except Exception:
+            continue
+        gap = abs((d - target).days)
+        if gap < best_gap:
+            best, best_gap = val, gap
+    return best if best_gap <= 1 else ""
+
+
+def moves_tiles_html(moves):
+    tiles = []
+    for key, name, _, decimals in PRICE_ASSETS:
+        m = moves.get(key)
+        if not m:
+            continue
+        pct = m["pct"]
+        color = "#7be0a4" if pct >= 0 else "#ff8f8f"
+        tiles.append(f'<div class="tile"><div class="tn">{name}</div>'
+                     f'<div class="tp">{m["last"]:,.{decimals}f}</div>'
+                     f'<div class="tc" style="color:{color}">{"▲" if pct >= 0 else "▼"} {abs(pct):.2f}%</div>'
+                     f'{spark_svg(m["spark"], color)}</div>')
+    return '<div class="ticker" style="margin-top:12px">' + "".join(tiles) + "</div>" if tiles else ""
+
+
 # ── هشدار قبل از رویداد مهم
-def run_alert():
-    now = datetime.now(TEHRAN)
-    if market_closed_day(now) and not is_manual():
-        print("Weekend, skipping alerts.")
-        return
-    state = load_state()
-    cal = [e for e in load_calendar() if e["impact"] == "High"]
+def pre_event_alert(state, now, cal):
     upcoming = []
     for e in cal:
         minutes = (e["dt"] - now).total_seconds() / 60
@@ -938,7 +1137,7 @@ def run_alert():
             upcoming.append((minutes, key, e))
     if not upcoming:
         print("No event to alert about right now.")
-        return
+        return False
     minutes, key, e = sorted(upcoming, key=lambda x: x[0])[0]
     prompt = ("You are a macro analyst for a Persian-language market channel covering gold, the US dollar "
               "and Bitcoin. An important economic event is about to be released:\n"
@@ -971,8 +1170,165 @@ def run_alert():
                "#هشدار #تقویم_اقتصادی #طلا #دلار #بیت_کوین #بررسی_مارکت\n\n⚠️ این محتوا توصیه‌ی مالی نیست.")
     post_extra("گزارش مهم در راه است", body, now, caption, "alert.png", tiles_html(fetch_prices()), "alert")
     state["alerted"].append(key)
-    save_state(state)
     print("Posted alert for:", e["title"])
+    return True
+
+
+# ── کارت نتیجهٔ گزارش (واقعی در برابر پیش‌بینی)
+def result_card(state, now, cal):
+    due = []
+    for e in cal:
+        minutes_ago = (now - e["dt"]).total_seconds() / 60
+        key = f"{e['dt'].isoformat()}|{e['cur']}|{e['title']}"
+        if minutes_ago < 2 or minutes_ago > 180:
+            continue
+        if key in state["resulted"] and not is_manual():
+            continue
+        due.append((minutes_ago, key, e))
+    if not due:
+        return False
+    try:
+        actuals = fetch_actuals()
+    except Exception as ex:
+        print("Actuals fetch failed:", type(ex).__name__)
+        actuals = {}
+    for minutes_ago, key, e in sorted(due, key=lambda x: x[0]):
+        actual = find_actual(e, actuals)
+        if not actual:
+            continue
+        fnum, anum = num(e["forecast"]), num(actual)
+        if fnum is None or anum is None:
+            verdict, vcolor = "", "#e6c77a"
+        elif abs(anum - fnum) < 1e-9:
+            verdict, vcolor = "مطابق پیش‌بینی ●", "#e6c77a"
+        elif anum > fnum:
+            verdict, vcolor = "بالاتر از پیش‌بینی ▲", "#c8e64a"
+        else:
+            verdict, vcolor = "پایین‌تر از پیش‌بینی ▼", "#c8e64a"
+        moves = {}
+        since = e["dt"].timestamp()
+        for key_a, _, _, _ in PRICE_ASSETS:
+            m = move_since(fetch_intraday(key_a), since)
+            if m:
+                moves[key_a] = m
+        moves_txt = ", ".join(f"{n} {moves[k]['pct']:+.2f}%" for k, n, _, _ in PRICE_ASSETS if k in moves) or "unavailable"
+        prompt = ("You are a macro analyst for a Persian-language market channel covering gold, the US dollar "
+                  "and Bitcoin. An economic figure was just released:\n"
+                  f"[{e['cur']}] {e['title']}: actual {actual}, forecast {e['forecast'] or '-'}, "
+                  f"previous {e['previous'] or '-'}.\nObserved price moves since the release: {moves_txt}.\n\n"
+                  "Return JSON: title_fa = short natural Persian name of the event; "
+                  "meaning_fa = 2 Persian sentences (max 230 characters) saying what the result means compared "
+                  "with the forecast and describing the observed market moves. Do not claim certain causality, "
+                  "do not predict, no financial advice, no invented numbers.")
+        schema = {"type": "OBJECT", "properties": {"title_fa": {"type": "STRING"}, "meaning_fa": {"type": "STRING"}},
+                  "required": ["title_fa", "meaning_fa"]}
+        res = gemini_call(prompt, schema)
+        fp = ('<div class="fp">'
+              f'<div><b>پیش‌بینی</b><span>{html.escape(e["forecast"] or "-")}</span></div>'
+              f'<div style="border-color:{CAT["result"]}"><b style="color:{CAT["result"]}">نتیجه</b>'
+              f'<span style="color:{CAT["result"]}">{html.escape(actual)}</span></div>'
+              f'<div><b>قبلی</b><span>{html.escape(e["previous"] or "-")}</span></div></div>')
+        vline = f'<div class="evm" style="color:{vcolor};font-weight:700;font-size:30px">{verdict}</div>' if verdict else ""
+        body = ('<div class="cd" style="color:var(--cat)">📊 نتیجه‌ی گزارش اعلام شد</div>'
+                f'<div class="evt">{html.escape(res["title_fa"])}</div>{vline}{fp}'
+                '<div class="sect" style="margin-top:26px">واکنش بازار از لحظه‌ی انتشار</div>'
+                f'{moves_tiles_html(moves)}'
+                '<div class="why-box" style="margin-top:22px"><div class="q">یعنی چه؟</div>'
+                f'<div class="why" style="font-size:30px">{html.escape(res["meaning_fa"])}</div></div>')
+        caption = (f"📊 نتیجه‌ی گزارش | {res['title_fa']}\n\n"
+                   "#نتیجه_گزارش #تقویم_اقتصادی #طلا #دلار #بیت_کوین #بررسی_مارکت\n\n⚠️ این محتوا توصیه‌ی مالی نیست.")
+        post_extra("اعداد واقعی در برابر پیش‌بینی", body, now, caption, "result.png", "", "result")
+        state["resulted"].append(key)
+        print("Posted result for:", e["title"])
+        return True
+    print("Results not available yet.")
+    return False
+
+
+# ── حرکت ناگهانی قیمت
+def spike_alert(state, now):
+    best = None
+    for key, name, _, decimals in PRICE_ASSETS:
+        rows = fetch_intraday(key)
+        if len(rows) < 14:
+            continue
+        last_ts = rows[-1][0]
+        m = move_since(rows, last_ts - 3600)
+        if not m:
+            continue
+        ratio = abs(m["pct"]) / SPIKE_THRESHOLDS[key]
+        last_alert = state["spiked"].get(key)
+        cooling = False
+        if last_alert:
+            try:
+                cooling = (datetime.now(timezone.utc) - datetime.fromisoformat(last_alert)
+                           ).total_seconds() / 3600 < SPIKE_COOLDOWN_H
+            except Exception:
+                pass
+        if (ratio >= 1 and not cooling) or (is_manual() and (best is None or ratio > best[0])):
+            if best is None or ratio > best[0]:
+                best = (ratio, key, name, decimals, m)
+    if not best:
+        return False
+    ratio, key, name, decimals, m = best
+    pct = m["pct"]
+    up = pct >= 0
+    color = "#7be0a4" if up else "#ff8f8f"
+    verb = "رشد کرد" if up else "افت کرد"
+    pct_fa = fa(f"{abs(pct):.1f}").replace(".", "/")
+    recent = [p["h"] for p in state["posted"] if p.get("d") == now.strftime("%Y-%m-%d")][-2:]
+    news = ""
+    if recent:
+        news = ('<div class="gap"></div><div class="sect">آخرین خبرهای کانال</div>' +
+                "".join(f'<div class="bl"><i style="background:#e6c77a"></i><span>{html.escape(h)}</span></div>'
+                        for h in recent))
+    big_spark = spark_svg(m["spark"], color, 220, 90).replace('class="spark"', 'class="spark" style="bottom:26px;left:26px"')
+    arrow = "▲" if up else "▼"
+    tile = ('<div class="ticker" style="margin-top:14px"><div class="tile" style="padding:24px 26px">'
+            f'<div class="tn" style="font-size:28px">{name}</div>'
+            f'<div class="tp" style="font-size:54px">{m["last"]:,.{decimals}f}</div>'
+            f'<div class="tc" style="color:{color};font-size:30px">{arrow} {abs(pct):.2f}% در یک ساعت</div>'
+            f'{big_spark}</div></div>')
+    fp = ('<div class="fp">'
+          f'<div><b>یک ساعت پیش</b><span>{m["start"]:,.{decimals}f}</span></div>'
+          f'<div><b>اکنون</b><span>{m["last"]:,.{decimals}f}</span></div></div>')
+    body = (f'<div class="cd" style="color:#ff8f8f">⚡ حرکت ناگهانی قیمت</div>'
+            f'<div class="evt">{name} در یک ساعت گذشته {pct_fa}٪ {verb}</div>{tile}{fp}{news}'
+            '<div class="note">این کارت فقط تغییر قیمت را نشان می‌دهد و علت حرکت لزوماً مشخص نیست. '
+            'خبرهای مرتبط را در همین گروه دنبال کنید.</div>')
+    caption = (f"⚡ حرکت ناگهانی | {name} {abs(pct):.1f}% {'رشد' if up else 'افت'} در یک ساعت\n\n"
+               "#حرکت_ناگهانی #طلا #دلار #بیت_کوین #بررسی_مارکت\n\n⚠️ این محتوا توصیه‌ی مالی نیست.")
+    post_extra("تغییر قیمت در یک ساعت", body, now, caption, "spike.png", "", "spike")
+    state["spiked"][key] = datetime.now(timezone.utc).isoformat()
+    print("Posted spike for:", name)
+    return True
+
+
+def run_alert():
+    now = datetime.now(TEHRAN)
+    if market_closed_day(now) and not is_manual():
+        print("Weekend, skipping alerts.")
+        return
+    state = load_state()
+    changed = False
+    if is_manual():
+        notify_admin("✅ تست اتصال: ربات به گروه مدیریت وصل است. هشدارهای سلامت ربات از این به بعد اینجا می‌آید.")
+    try:
+        cal = [e for e in load_calendar() if e["impact"] == "High"]
+    except Exception as ex:
+        print("Calendar load failed:", type(ex).__name__)
+        cal = []
+    for step in (lambda: pre_event_alert(state, now, cal),
+                 lambda: result_card(state, now, cal),
+                 lambda: spike_alert(state, now)):
+        try:
+            changed = step() or changed
+        except ModelUnavailable as ex:
+            health_notify(state, "gemini", f"⚠️ هیچ‌کدام از مدل‌های جمنای پاسخ ندادند.\n{ex}")
+        except Exception as ex:
+            print("Alert step failed:", type(ex).__name__, str(ex)[:200])
+    if changed or is_manual():
+        save_state(state)
 
 
 # ── جمع‌بندی هفتگی
@@ -1025,6 +1381,23 @@ def run_weekly():
 
 
 # ───────────────────────── اجرای اصلی (خبرها) ─────────────────────────
+def check_stale(state, now):
+    if market_closed_day(now) or not (9 <= now.hour < 23):
+        return
+    last = state.get("last_sent")
+    if not last:
+        state["last_sent"] = datetime.now(timezone.utc).isoformat()
+        return
+    try:
+        age_h = (datetime.now(timezone.utc) - datetime.fromisoformat(last)).total_seconds() / 3600
+    except Exception:
+        return
+    if age_h >= STALE_HOURS:
+        health_notify(state, "stale",
+                      f"⚠️ حدود {int(age_h)} ساعت است هیچ کارتی در گروه ارسال نشده.\n"
+                      "اگر خبر مهمی نبوده طبیعی است؛ در غیر این صورت تب Actions را بررسی کنید.", cooldown_h=6)
+
+
 def main():
     state = load_state()
     now = datetime.now(TEHRAN)
@@ -1034,11 +1407,16 @@ def main():
         min_rank = IMPORTANCE_RANK["high"]
         print("Quiet hours: only high-importance news.")
     posted = 0
+    check_stale(state, now)
 
     for item in fetch_news():
         if posted >= MAX_POSTS_PER_RUN:
             break
         if item["id"] in state["ids"] or item["time"] < cutoff:
+            continue
+        if is_blocked(item):
+            state["ids"].append(item["id"])
+            print("Skipped (blocked source/clickbait):", item["title"])
             continue
         if is_duplicate(item["title"], state["titles"]):
             state["ids"].append(item["id"])
@@ -1048,6 +1426,7 @@ def main():
             a = analyze(item)
         except ModelUnavailable as ex:
             print("No Gemini model worked, stopping this run:", ex)
+            health_notify(state, "gemini", f"⚠️ هیچ‌کدام از مدل‌های جمنای پاسخ ندادند و خبرها تحلیل نمی‌شوند.\n{ex}")
             break
         except Exception as ex:
             print("Gemini error:", ex)
@@ -1076,8 +1455,7 @@ def main():
         print("No new relevant news this run.")
 
 
-if __name__ == "__main__":
-    mode = os.environ.get("MODE", "news").strip().lower()
+def run_mode(mode):
     if mode == "morning":
         run_morning()
     elif mode == "evening":
@@ -1087,4 +1465,14 @@ if __name__ == "__main__":
     elif mode == "weekly":
         run_weekly()
     else:
-        sys.exit(main())
+        return main()
+
+
+if __name__ == "__main__":
+    mode = os.environ.get("MODE", "news").strip().lower()
+    try:
+        code = run_mode(mode)
+    except Exception as ex:
+        notify_admin(f"❌ خطا در اجرای ربات (حالت {mode}):\n{type(ex).__name__}: {str(ex)[:300]}")
+        raise
+    sys.exit(code)
