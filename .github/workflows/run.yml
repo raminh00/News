@@ -8,13 +8,15 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "news = خبر | morning = برنامه‌ی امروز | evening = جمع‌بندی"
+        description: "news | morning | evening | alert | weekly"
         default: "news"
         type: choice
         options:
           - news
           - morning
           - evening
+          - alert
+          - weekly
       force:
         description: "تست دستی (آخر هفته و ارسال تکراری را نادیده بگیر)"
         type: boolean
