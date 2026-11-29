@@ -73,16 +73,16 @@ def load_state():
             data = json.load(f)
         if isinstance(data, dict) and data.get("v") == 2:
             return {"ids": list(data.get("ids", [])), "titles": list(data.get("titles", [])),
-                    "posted": list(data.get("posted", []))}
+                    "posted": list(data.get("posted", [])), "daily": dict(data.get("daily", {}))}
     except Exception:
         pass
-    return {"ids": [], "titles": [], "posted": []}
+    return {"ids": [], "titles": [], "posted": [], "daily": {}}
 
 
 def save_state(state):
     with open(SEEN_FILE, "w", encoding="utf-8") as f:
         json.dump({"v": 2, "ids": state["ids"][-500:], "titles": state["titles"][-80:],
-                   "posted": state["posted"][-40:]}, f)
+                   "posted": state["posted"][-40:], "daily": state.get("daily", {})}, f)
 
 
 STOP = {"the", "a", "an", "of", "to", "in", "on", "for", "and", "as", "at", "by", "is", "are",
@@ -551,7 +551,8 @@ def build_extra_html(sub, body, now):
 
 
 def is_manual():
-    return os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
+    # فقط وقتی دستی با تیک force اجرا شود، محدودیت آخر هفته و ارسال تکراری نادیده گرفته می‌شود
+    return os.environ.get("FORCE", "").strip().lower() == "true"
 
 
 def market_closed_day(now):
@@ -585,6 +586,11 @@ def run_morning():
     now = datetime.now(TEHRAN)
     if market_closed_day(now) and not is_manual():
         print("Weekend, skipping morning card.")
+        return
+    state = load_state()
+    today = now.strftime("%Y-%m-%d")
+    if not is_manual() and state["daily"].get("morning") == today:
+        print("Morning card already posted today.")
         return
     events = fetch_calendar(now)
     if not events:
@@ -623,6 +629,8 @@ def run_morning():
     path = screenshot(page, "morning.png", FIT_ZOOM_JS)
     caption = "برنامه‌ی امروز بازار\n\n#تقویم_اقتصادی #طلا #دلار #بیت_کوین #بررسی_مارکت\n\n⚠️ این محتوا توصیه‌ی مالی نیست."
     send_telegram(path, caption)
+    state["daily"]["morning"] = today
+    save_state(state)
     print("Posted morning card.")
 
 
@@ -633,6 +641,9 @@ def run_evening():
         return
     state = load_state()
     today = now.strftime("%Y-%m-%d")
+    if not is_manual() and state["daily"].get("evening") == today:
+        print("Evening card already posted today.")
+        return
     posted = [p for p in state["posted"] if p.get("d") == today]
     rank = {"high": 0, "medium": 1, "low": 2}
     posted.sort(key=lambda p: rank.get(p.get("i"), 1))
@@ -666,6 +677,8 @@ def run_evening():
     path = screenshot(page, "evening.png", FIT_ZOOM_JS)
     caption = "جمع‌بندی بازار امروز\n\n#جمع_بندی #طلا #دلار #بیت_کوین #بررسی_مارکت\n\n⚠️ این محتوا توصیه‌ی مالی نیست."
     send_telegram(path, caption)
+    state["daily"]["evening"] = today
+    save_state(state)
     print("Posted evening card.")
 
 
