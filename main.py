@@ -29,7 +29,7 @@ SEND_TO_CHANNEL = False
 
 MAX_AGE_HOURS = 4          # فقط خبرهای N ساعت اخیر
 MAX_POSTS_PER_RUN = 2      # حداکثر تعداد ارسال در هر اجرا
-MIN_IMPORTANCE = "high"  # low | medium | high  (خبرهای کم‌اهمیت‌تر ارسال نمی‌شوند)
+MIN_IMPORTANCE = "medium"  # low | medium | high | breaking  (خبرهای کم‌اهمیت‌تر ارسال نمی‌شوند)
 DUPLICATE_THRESHOLD = 0.55 # شباهت تیتر برای تشخیص خبر تکراری
 
 # ساعات سکوت (به وقت تهران): در این بازه فقط خبرهای «بالا» ارسال می‌شوند
@@ -62,7 +62,7 @@ WEEKDAYS = ["دوشنبه", "سه‌شنبه", "چهارشنبه", "پنجشنب
 MONTHS = ["فروردین", "اردیبهشت", "خرداد", "تیر", "مرداد", "شهریور",
           "مهر", "آبان", "آذر", "دی", "بهمن", "اسفند"]
 FA_DIGITS = str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹")
-IMPORTANCE_RANK = {"low": 0, "medium": 1, "high": 2}
+IMPORTANCE_RANK = {"low": 0, "medium": 1, "high": 2, "breaking": 3}
 
 
 class ModelUnavailable(Exception):
@@ -174,9 +174,10 @@ Return JSON with these keys:
 - relevant: true only if the news can plausibly move gold, the US dollar or Bitcoin
   (Fed, rates, inflation, jobs data, geopolitics, central banks, ETF flows, crypto regulation,
   major moves in these assets). false for ads, opinion fluff, shopping, or unrelated news.
-- importance: "high" for major scheduled data, central-bank decisions, big geopolitical shocks or
-  large price moves; "medium" for notable developments; "low" for minor items, routine commentary
-  or price-recap fluff.
+- importance: "breaking" ONLY for rare, genuinely market-shaking and unexpected developments
+  (surprise central-bank decision, major war escalation, sudden crash or spike, major regulatory shock);
+  "high" for major scheduled data, central-bank decisions, big geopolitical news or large price moves;
+  "medium" for notable developments; "low" for minor items, routine commentary or price-recap fluff.
 - headline_fa: natural, concise Persian headline, max 70 characters.
 - detail_fa: one short Persian line with the key fact from the text.
 - why_fa: Persian, 1-2 sentences, max 170 characters, answering "why does this matter for the market?".
@@ -225,7 +226,7 @@ NEWS_SCHEMA = {
     "type": "OBJECT",
     "properties": {
         "relevant": {"type": "BOOLEAN"},
-        "importance": {"type": "STRING", "enum": ["low", "medium", "high"]},
+        "importance": {"type": "STRING", "enum": ["low", "medium", "high", "breaking"]},
         "headline_fa": {"type": "STRING"},
         "detail_fa": {"type": "STRING"},
         "why_fa": {"type": "STRING"},
@@ -359,10 +360,34 @@ STATES = {
 }
 ASSETS = [("gold", "طلا", "#طلا"), ("usd", "دلار", "#دلار"), ("btc", "بیت‌کوین", "#بیت_کوین")]
 ASSET_ICON = {"gold": "Au", "usd": "$", "btc": "₿"}
+# ── سیستم رنگ‌بندی: هر دسته رنگ مخصوص خودش را دارد
+CAT = {
+    "low": "#8fa3c7",       # خاکستری-آبی: اهمیت کم
+    "medium": "#4da3ff",    # آبی: اهمیت متوسط
+    "high": "#f0b429",      # طلایی: اهمیت بالا
+    "breaking": "#ff4d4f",  # قرمز: فوری
+    "morning": "#2ec4b6",   # فیروزه‌ای: برنامه‌ی امروز
+    "levels": "#a58bff",    # بنفش: سطوح کلیدی
+    "alert": "#ff9d4d",     # نارنجی: هشدار رویداد
+    "evening": "#e879b9",   # سرخابی: جمع‌بندی شب
+    "weekly": "#dfe7ff",    # نقره‌ای: جمع‌بندی هفتگی
+}
+CAT_LABEL = {
+    "low": "اهمیت کم", "medium": "اهمیت متوسط", "high": "اهمیت بالا", "breaking": "فوری",
+    "morning": "برنامه‌ی امروز", "levels": "سطوح کلیدی", "alert": "هشدار رویداد",
+    "evening": "جمع‌بندی شب", "weekly": "جمع‌بندی هفتگی",
+}
+CAT_EMOJI = {
+    "low": "⚪", "medium": "🔵", "high": "🟡", "breaking": "🔴",
+    "morning": "🟢", "levels": "🟣", "alert": "🟠", "evening": "🌸", "weekly": "💠",
+}
+CAT_TEXT = {k: "#0a1330" for k in CAT}
+CAT_TEXT["breaking"] = "#ffffff"
 IMPORTANCE_UI = {
-    "high": ("فوری", "#ff7a59"),
-    "medium": ("اهمیت متوسط", "#e6c77a"),
-    "low": ("اهمیت کم", "#8fa3c7"),
+    "breaking": ("فوری", CAT["breaking"]),
+    "high": ("اهمیت بالا", CAT["high"]),
+    "medium": ("اهمیت متوسط", CAT["medium"]),
+    "low": ("اهمیت کم", CAT["low"]),
 }
 
 
@@ -391,7 +416,7 @@ def accent_for(a):
 def importance_chip(a):
     imp = a.get("importance")
     label, color = IMPORTANCE_UI.get(imp, IMPORTANCE_UI["medium"])
-    if imp == "high":
+    if imp == "breaking":
         return f'<span class="chip urgent"><i></i>{label}</span>'
     return (f'<span class="chip" style="color:{color};border-color:{color}">'
             f'<i style="background:{color}"></i>{label}</span>')
@@ -402,15 +427,19 @@ TEMPLATE = """<!doctype html>
 <link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;700;800&family=Roboto:wght@400;500;700&display=swap" rel="stylesheet">
 <style>
 *{box-sizing:border-box;margin:0;padding:0}
-html{width:1080px;height:1350px;overflow:hidden}
-body{width:1080px;height:1350px;position:relative;overflow:hidden;color:#f4f6fb;
-  font-family:'Vazirmatn','Roboto',sans-serif;display:flex;flex-direction:column;padding:60px 60px 52px;
+html{width:1080px;height:1440px;overflow:hidden}
+body{--cat:__CAT__;--catt:__CATT__;width:1080px;height:1440px;position:relative;overflow:hidden;color:#f4f6fb;
+  font-family:'Vazirmatn','Roboto',sans-serif;display:flex;flex-direction:column;padding:126px 60px 48px;
   background:linear-gradient(170deg,#06112a 0%,#0a1d45 52%,#071531 100%)}
-.bg{position:absolute;top:0;left:0;width:1080px;height:1350px;overflow:hidden;z-index:0}
+.bg{position:absolute;top:0;left:0;width:1080px;height:1440px;overflow:hidden;z-index:0}
 .glow1{position:absolute;top:-260px;left:-200px;width:900px;height:900px;border-radius:50%;
   background:radial-gradient(circle,rgba(46,103,214,.38),rgba(46,103,214,0) 65%)}
 .glow2{position:absolute;bottom:-300px;right:-250px;width:950px;height:950px;border-radius:50%;
-  background:radial-gradient(circle,rgba(212,175,85,.20),rgba(212,175,85,0) 65%)}
+  background:radial-gradient(circle,color-mix(in srgb,var(--cat) 26%,transparent),transparent 65%)}
+.tint{position:absolute;top:0;left:0;right:0;height:760px;background:linear-gradient(180deg,color-mix(in srgb,var(--cat) 38%,transparent) 0%,transparent 100%)}
+.band{position:absolute;top:0;left:0;right:0;height:94px;z-index:3;display:flex;align-items:center;justify-content:center;gap:28px;background:var(--cat);color:var(--catt);font-size:48px;font-weight:800;box-shadow:0 12px 50px color-mix(in srgb,var(--cat) 60%,transparent)}
+.band i{width:16px;height:16px;transform:rotate(45deg);background:var(--catt);opacity:.75}
+.band.breaking{background:repeating-linear-gradient(135deg,#ff4d4f 0 30px,#d42a2d 30px 60px);text-shadow:0 2px 10px rgba(0,0,0,.35)}
 .bg svg{position:absolute;left:0;bottom:30px;width:1080px;height:300px;opacity:.10}
 .head,.ticker,.card,.foot{position:relative;z-index:1}
 .head{display:flex;justify-content:space-between;align-items:center}
@@ -420,7 +449,8 @@ body{width:1080px;height:1350px;position:relative;overflow:hidden;color:#f4f6fb;
 .logo svg{width:46px;height:46px}
 h1{font-size:68px;font-weight:800;line-height:1.2;
   background:linear-gradient(180deg,#f6e3a6,#c99b3c);-webkit-background-clip:text;background-clip:text;color:transparent}
-.sub{font-size:23px;color:#aebbd8;margin-top:2px}
+.sub{font-size:23px;color:var(--cat);margin-top:2px;font-weight:700}
+.sd{display:inline-block;width:12px;height:12px;border-radius:50%;background:var(--cat);margin-left:10px}
 .when{text-align:left;direction:ltr}
 .when .t{font-family:'Roboto',sans-serif;font-size:46px;font-weight:700;color:#f6e3a6;line-height:1.1}
 .when .d{font-size:24px;color:#aebbd8;margin-top:6px;direction:rtl;text-align:left}
@@ -433,10 +463,10 @@ h1{font-size:68px;font-weight:800;line-height:1.2;
 .tc{font-family:'Roboto',sans-serif;font-size:23px;font-weight:500;margin-top:2px;direction:ltr;text-align:right}
 .card{margin-top:30px;border-radius:44px;padding:44px 46px 38px;
   background:linear-gradient(165deg,rgba(255,255,255,.10),rgba(255,255,255,.03));
-  border:1.5px solid rgba(230,199,122,.35);box-shadow:0 40px 100px rgba(0,0,0,.45)}
-.card.urgent{border-color:rgba(255,122,89,.7);box-shadow:0 40px 100px rgba(0,0,0,.45),0 0 70px rgba(255,122,89,.20)}
+  border:3.5px solid var(--cat);box-shadow:0 40px 100px rgba(0,0,0,.45),0 0 60px color-mix(in srgb,var(--cat) 25%,transparent)}
+.card.urgent{box-shadow:0 40px 100px rgba(0,0,0,.45),0 0 90px rgba(255,77,79,.40)}
 .card:before{content:"";position:absolute;top:0;left:60px;right:60px;height:5px;border-radius:0 0 6px 6px;
-  background:linear-gradient(90deg,transparent,__ACCENT__,transparent)}
+  background:linear-gradient(90deg,transparent,var(--cat),transparent)}
 .row{display:flex;justify-content:space-between;align-items:center}
 .kick{display:flex;align-items:center;gap:16px}
 .aicon{width:56px;height:56px;border-radius:50%;display:flex;align-items:center;justify-content:center;
@@ -446,12 +476,12 @@ h1{font-size:68px;font-weight:800;line-height:1.2;
 .chip{display:inline-flex;align-items:center;gap:10px;padding:8px 20px;border-radius:30px;
   font-size:23px;font-weight:700;border:1.5px solid}
 .chip i{display:inline-block;width:12px;height:12px;border-radius:50%}
-.chip.urgent{background:#ff7a59;color:#1c0b05;border-color:#ff7a59;font-size:25px;padding:8px 24px}
-.chip.urgent i{background:#1c0b05}
+.chip.urgent{background:#ff4d4f;color:#fff;border-color:#ff4d4f;font-size:25px;padding:8px 24px}
+.chip.urgent i{background:#fff}
 .title{margin-top:28px;font-size:54px;font-weight:800;line-height:1.55;color:#fff}
 .detail{margin-top:14px;font-size:26px;color:#aebbd8;line-height:1.7}
 .why-box{margin-top:30px;padding:28px 34px;border-radius:28px;background:rgba(8,20,50,.55);
-  border-right:7px solid __ACCENT__}
+  border-right:7px solid var(--cat)}
 .q{color:#e6c77a;font-size:25px;font-weight:700}
 .why{margin-top:14px;font-size:35px;font-weight:700;line-height:1.8;color:#eef2fb}
 .badges{margin-top:28px;display:flex;flex-wrap:wrap;gap:10px;align-items:center}
@@ -463,13 +493,14 @@ h1{font-size:68px;font-weight:800;line-height:1.2;
   font-family:'Roboto',sans-serif;font-size:29px;font-weight:500;color:#e6c77a;
   border:1.5px solid rgba(230,199,122,.45);background:rgba(230,199,122,.07)}
 </style></head><body>
-<div class="bg"><div class="glow1"></div><div class="glow2"></div>
+<div class="bg"><div class="glow1"></div><div class="glow2"></div><div class="tint"></div>
 <svg viewBox="0 0 1080 300" preserveAspectRatio="none"><polyline fill="none" stroke="#e6c77a" stroke-width="3"
  points="0,230 90,200 170,215 260,150 340,170 430,95 520,130 610,70 700,110 790,60 880,95 980,40 1080,70"/></svg></div>
+<div class="band __BANDCLS__"><i></i><span>__BAND__</span><i></i></div>
 <div class="head">
   <div class="brand">
     <div class="logo"><svg viewBox="0 0 24 24" fill="none" stroke="#e6c77a" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="2,14 7,14 10,5 14,19 17,11 22,11"/></svg></div>
-    <div><h1>بررسی مارکت</h1><div class="sub">__SUB__</div></div>
+    <div><h1>بررسی مارکت</h1><div class="sub"><i class="sd"></i>__SUB__</div></div>
   </div>
   <div class="when"><div class="t">__TIME__</div><div class="d">__FA_DATE__ · به وقت تهران</div></div>
 </div>
@@ -499,13 +530,16 @@ def build_html(item, a, prices):
     fa_date, time_str = persian_date(item["time"])
     return fill(TEMPLATE, {
         "SUB": "تحلیل لحظه‌ای بازار",
-        "ACCENT": accent_for(a),
-        "CARDCLS": "urgent" if a.get("importance") == "high" else "",
+        "CAT": CAT.get(a.get("importance"), CAT["medium"]),
+        "CATT": CAT_TEXT.get(a.get("importance"), "#0a1330"),
+        "BAND": CAT_LABEL.get(a.get("importance"), "اهمیت متوسط"),
+        "BANDCLS": "breaking" if a.get("importance") == "breaking" else "",
+        "CARDCLS": "urgent" if a.get("importance") == "breaking" else "",
         "ICON": ASSET_ICON.get(a.get("primary_asset"), "Au"),
         "FA_DATE": fa_date,
         "TIME": time_str,
         "TICKER": tiles_html(prices),
-        "CHIP": importance_chip(a),
+        "CHIP": "",
         "BADGES": badges_html(a),
         "SOURCE": html.escape(item["source"] or "خبرگزاری"),
         "HEADLINE": html.escape(a["headline_fa"]),
@@ -517,7 +551,7 @@ def build_html(item, a, prices):
 
 FIT_JS = """() => {
   const f = document.querySelector('.foot');
-  const limit = 1350 - 36;
+  const limit = 1440 - 36;
   const els = [['.title', 54, 40], ['.why', 35, 28], ['.detail', 26, 22]];
   let k = 0;
   while (f.getBoundingClientRect().bottom > limit && k < 14) {
@@ -531,7 +565,7 @@ FIT_JS = """() => {
 FIT_ZOOM_JS = """() => {
   const f = document.querySelector('.foot');
   const card = document.querySelector('.card');
-  const limit = 1350 - 36;
+  const limit = 1440 - 36;
   let z = 1, k = 0;
   while (f.getBoundingClientRect().bottom > limit && k < 16) {
     z -= 0.03; k++;
@@ -543,7 +577,7 @@ FIT_ZOOM_JS = """() => {
 def screenshot(page_html, path, fit_js):
     with sync_playwright() as p:
         browser = p.chromium.launch()
-        page = browser.new_page(viewport={"width": 1080, "height": 1350})
+        page = browser.new_page(viewport={"width": 1080, "height": 1440})
         page.set_content(page_html, wait_until="networkidle")
         page.evaluate("document.fonts.ready")
         page.evaluate(fit_js)
@@ -577,7 +611,7 @@ def send_one(path, caption, chat_id, thread_id=None, button_url=None):
         data["message_thread_id"] = thread_id
     if button_url:
         data["reply_markup"] = json.dumps(
-            {"inline_keyboard": [[{"text": "مشاهده‌ی خبر منبع 🔗", "url": button_url}]]})
+            {"inline_keyboard": [[{"text": "مشاهده منبع خبر 🔗", "url": button_url}]]})
     with open(path, "rb") as f:
         r = requests.post(url, data=data, files={"photo": f}, timeout=60)
     if not r.ok:
@@ -588,7 +622,8 @@ def send_one(path, caption, chat_id, thread_id=None, button_url=None):
 def make_caption(a):
     tags = [tag for key, _, tag in ASSETS if a.get(key) in ("bullish", "bearish", "neutral")]
     tags.append("#بررسی_مارکت")
-    head = "🔴 فوری | " if a.get("importance") == "high" else ""
+    imp = a.get("importance", "medium")
+    head = f"{CAT_EMOJI.get(imp, '🔵')} " + ("فوری | " if imp == "breaking" else "")
     return f"{head}{a['headline_fa']}\n\n{' '.join(tags)}\n\n⚠️ این محتوا توصیه‌ی مالی نیست."
 
 
@@ -659,16 +694,17 @@ TEMPLATE2 = (TEMPLATE[:_card_start] + '<div class="card">__CARDBODY__</div>\n' +
              ).replace("</style>", EXTRA_CSS + "</style>")
 
 
-def build_extra_html(sub, body, now, ticker=""):
+def build_extra_html(sub, body, now, ticker="", cat="morning", band=None):
     fa_date, time_str = persian_date(now)
     return fill(TEMPLATE2, {
-        "SUB": sub, "ACCENT": "#e6c77a", "FA_DATE": fa_date, "TIME": time_str,
+        "SUB": sub, "CAT": CAT[cat], "CATT": CAT_TEXT[cat], "BAND": band or CAT_LABEL[cat],
+        "BANDCLS": "", "FA_DATE": fa_date, "TIME": time_str,
         "TICKER": ticker, "CARDBODY": body, "HANDLE": html.escape(CHANNEL_HANDLE),
     })
 
 
-def post_extra(sub, body, now, caption, path, ticker=""):
-    page = build_extra_html(sub, body, now, ticker)
+def post_extra(sub, body, now, caption, path, ticker="", cat="morning"):
+    page = build_extra_html(sub, body, now, ticker, cat)
     screenshot(page, path, FIT_ZOOM_JS)
     send_telegram(path, caption)
 
@@ -740,9 +776,9 @@ def send_calendar_card(now, events, prices):
     body = ('<div class="sect">رویدادهای مهم امروز (به وقت تهران)</div>' + "".join(rows) +
             '<div class="why-box" style="margin-top:22px"><div class="q">نکته‌ی امروز</div>'
             f'<div class="why" style="font-size:31px">{html.escape(res["tip_fa"])}</div></div>')
-    caption = ("برنامه‌ی امروز بازار\n\n#تقویم_اقتصادی #طلا #دلار #بیت_کوین #بررسی_مارکت\n\n"
+    caption = ("🟢 برنامه‌ی امروز بازار\n\n#تقویم_اقتصادی #طلا #دلار #بیت_کوین #بررسی_مارکت\n\n"
                "⚠️ این محتوا توصیه‌ی مالی نیست.")
-    post_extra("برنامه‌ی امروز بازار", body, now, caption, "morning.png", tiles_html(prices))
+    post_extra("رویدادهای مهم اقتصادی", body, now, caption, "morning.png", tiles_html(prices), "morning")
     print("Posted calendar card.")
     return True
 
@@ -800,9 +836,9 @@ def send_levels_card(now, prices):
             fng_block(fetch_fng()) +
             '<div class="note">حمایت (S) · محوری (P) · مقاومت (R). سطوح از بالا، پایین و بسته‌شدن '
             'دیروز (پیوت کلاسیک) محاسبه شده‌اند و پیش‌بینی قیمت نیستند.</div>')
-    caption = ("سطوح کلیدی امروز\n\n#سطوح_کلیدی #حمایت_مقاومت #طلا #دلار #بیت_کوین #بررسی_مارکت\n\n"
+    caption = ("🟣 سطوح کلیدی امروز\n\n#سطوح_کلیدی #حمایت_مقاومت #طلا #دلار #بیت_کوین #بررسی_مارکت\n\n"
                "⚠️ این محتوا توصیه‌ی مالی نیست.")
-    post_extra("سطوح کلیدی امروز", body, now, caption, "levels.png")
+    post_extra("حمایت، مقاومت و ترس و طمع", body, now, caption, "levels.png", "", "levels")
     print("Posted levels card.")
     return True
 
@@ -848,7 +884,7 @@ def run_evening():
         print("Evening card already posted today.")
         return
     posted = [p for p in state["posted"] if p.get("d") == today]
-    rank = {"high": 0, "medium": 1, "low": 2}
+    rank = {"breaking": -1, "high": 0, "medium": 1, "low": 2}
     posted.sort(key=lambda p: rank.get(p.get("i"), 1))
     prices = fetch_prices()
     if not posted and not prices:
@@ -867,7 +903,7 @@ def run_evening():
     schema = {"type": "OBJECT", "properties": {"summary_fa": {"type": "STRING"},
               "watch_fa": {"type": "STRING"}}, "required": ["summary_fa", "watch_fa"]}
     res = gemini_call(prompt, schema)
-    dots = {"high": "#ff7a59", "medium": "#e6c77a", "low": "#8fa3c7"}
+    dots = CAT
     bullets = "".join(f'<div class="bl"><i style="background:{dots.get(p.get("i"), "#e6c77a")}"></i>'
                       f'<span>{html.escape(p["h"])}</span></div>' for p in posted[:4])
     body = ('<div class="sect">خلاصه‌ی امروز</div>'
@@ -876,9 +912,9 @@ def run_evening():
         body += '<div class="gap"></div><div class="sect">مهم‌ترین خبرهای امروز</div>' + bullets
     body += ('<div class="why-box" style="margin-top:22px"><div class="q">نگاه فردا</div>'
              f'<div class="why" style="font-size:31px">{html.escape(res["watch_fa"])}</div></div>')
-    caption = ("جمع‌بندی بازار امروز\n\n#جمع_بندی #طلا #دلار #بیت_کوین #بررسی_مارکت\n\n"
+    caption = ("🌸 جمع‌بندی بازار امروز\n\n#جمع_بندی #طلا #دلار #بیت_کوین #بررسی_مارکت\n\n"
                "⚠️ این محتوا توصیه‌ی مالی نیست.")
-    post_extra("جمع‌بندی بازار امروز", body, now, caption, "evening.png", tiles_html(prices))
+    post_extra("خلاصه‌ی بازار امروز", body, now, caption, "evening.png", tiles_html(prices), "evening")
     state["daily"]["evening"] = today
     save_state(state)
     print("Posted evening card.")
@@ -926,14 +962,14 @@ def run_alert():
             f'<div class="evt">{html.escape(res["title_fa"])}</div>'
             f'<div class="evm">{html.escape(e["cur"])} · ساعت {fa(e["dt"].strftime("%H:%M"))} به وقت تهران</div>'
             f'{fp}'
-            '<div class="why-box" style="margin-top:28px;border-right-color:#ff9d6c">'
+            '<div class="why-box" style="margin-top:28px">'
             '<div class="q">این گزارش چیست؟</div>'
             f'<div class="why" style="font-size:31px">{html.escape(res["explain_fa"])}</div></div>'
             '<div class="why-box" style="margin-top:20px"><div class="q">واکنش معمول بازار</div>'
             f'<div class="why" style="font-size:31px">{html.escape(res["reaction_fa"])}</div></div>')
-    caption = (f"🔔 هشدار رویداد مهم | {res['title_fa']}\n\n"
+    caption = (f"🟠 هشدار رویداد مهم | {res['title_fa']}\n\n"
                "#هشدار #تقویم_اقتصادی #طلا #دلار #بیت_کوین #بررسی_مارکت\n\n⚠️ این محتوا توصیه‌ی مالی نیست.")
-    post_extra("هشدار رویداد مهم", body, now, caption, "alert.png", tiles_html(fetch_prices()))
+    post_extra("گزارش مهم در راه است", body, now, caption, "alert.png", tiles_html(fetch_prices()), "alert")
     state["alerted"].append(key)
     save_state(state)
     print("Posted alert for:", e["title"])
@@ -953,7 +989,7 @@ def run_weekly():
     prices = fetch_prices()
     since = (now - timedelta(days=7)).strftime("%Y-%m-%d")
     week = [p for p in state["posted"] if p.get("d", "") >= since]
-    rank = {"high": 0, "medium": 1, "low": 2}
+    rank = {"breaking": -1, "high": 0, "medium": 1, "low": 2}
     week.sort(key=lambda p: rank.get(p.get("i"), 1))
     if not prices and not week:
         print("Nothing to summarize for the week.")
@@ -970,7 +1006,7 @@ def run_weekly():
     schema = {"type": "OBJECT", "properties": {"summary_fa": {"type": "STRING"},
               "watch_fa": {"type": "STRING"}}, "required": ["summary_fa", "watch_fa"]}
     res = gemini_call(prompt, schema)
-    dots = {"high": "#ff7a59", "medium": "#e6c77a", "low": "#8fa3c7"}
+    dots = CAT
     bullets = "".join(f'<div class="bl"><i style="background:{dots.get(p.get("i"), "#e6c77a")}"></i>'
                       f'<span>{html.escape(p["h"])}</span></div>' for p in week[:3])
     body = ('<div class="sect">عملکرد هفته</div>' + tiles_html(prices, weekly=True) +
@@ -980,9 +1016,9 @@ def run_weekly():
         body += '<div class="gap"></div><div class="sect">مهم‌ترین خبرهای هفته</div>' + bullets
     body += ('<div class="why-box" style="margin-top:20px"><div class="q">نگاه هفته‌ی آینده</div>'
              f'<div class="why" style="font-size:30px">{html.escape(res["watch_fa"])}</div></div>')
-    caption = ("جمع‌بندی هفتگی بازار\n\n#جمع_بندی_هفتگی #طلا #دلار #بیت_کوین #بررسی_مارکت\n\n"
+    caption = ("💠 جمع‌بندی هفتگی بازار\n\n#جمع_بندی_هفتگی #طلا #دلار #بیت_کوین #بررسی_مارکت\n\n"
                "⚠️ این محتوا توصیه‌ی مالی نیست.")
-    post_extra("جمع‌بندی هفتگی بازار", body, now, caption, "weekly.png")
+    post_extra("عملکرد هفته‌ی بازار", body, now, caption, "weekly.png", "", "weekly")
     state["daily"]["weekly"] = today
     save_state(state)
     print("Posted weekly card.")
