@@ -29,7 +29,7 @@ SEND_TO_CHANNEL = False
 
 MAX_AGE_HOURS = 4          # فقط خبرهای N ساعت اخیر
 MAX_POSTS_PER_RUN = 2      # حداکثر تعداد ارسال در هر اجرا
-MIN_IMPORTANCE = "high"  # low | medium | high | breaking  (خبرهای کم‌اهمیت‌تر ارسال نمی‌شوند)
+MIN_IMPORTANCE = "medium"  # low | medium | high | breaking  (خبرهای کم‌اهمیت‌تر ارسال نمی‌شوند)
 DUPLICATE_THRESHOLD = 0.55 # شباهت تیتر برای تشخیص خبر تکراری
 
 # ساعات سکوت (به وقت تهران): در این بازه فقط خبرهای «بالا» ارسال می‌شوند
@@ -44,14 +44,14 @@ ADMIN_LINK = "https://t.me/c/6090175685/3"
 STALE_HOURS = 8   # اگر در ساعات کاری روزهای هفته N ساعت هیچ کارتی ارسال نشد، به شما اطلاع بده
 
 # حرکت ناگهانی قیمت: درصد تغییر در یک ساعت
-SPIKE_THRESHOLDS = {"gold": 1.0, "usd": 0.5, "btc": 3.0}
+SPIKE_THRESHOLDS = {"gold": 1.0, "usd": 0.5, "eur": 0.6, "gbp": 0.7, "jpy": 0.8}
 SPIKE_COOLDOWN_H = 3
 
 # منابع خبر: منابع معتبر اولویت دارند و منابع ضعیف حذف می‌شوند
 TRUSTED_SOURCES = [
     "reuters", "bloomberg", "cnbc", "financial times", "wall street journal", "wsj",
     "associated press", "ap news", "marketwatch", "barron", "yahoo finance", "fxstreet", "kitco",
-    "coindesk", "the block", "cointelegraph", "investing.com", "forbes", "bbc", "guardian",
+    "investing.com", "dailyfx", "forexlive", "action forex", "fxstreet", "forbes", "bbc", "guardian",
     "new york times", "federal reserve", "ecb", "european central bank", "fox business",
 ]
 BLOCKED_SOURCES = [
@@ -62,6 +62,8 @@ CLICKBAIT = [
     r"price prediction", r"predicted to", r"\bwill (?:hit|reach|soar|explode)\b", r"how to buy",
     r"\b(?:top|best) \d+\b", r"sponsored", r"press release", r"you won'?t believe",
 ]
+CRYPTO_RE = re.compile(r"\b(?:bitcoin|btc|crypto\w*|ethereum|ether|xrp|solana|dogecoin|altcoin\w*|stablecoin\w*)\b",
+                       re.I)
 OFFICIAL_FEEDS = [
     ("Federal Reserve", "https://www.federalreserve.gov/feeds/press_all.xml"),
     ("ECB", "https://www.ecb.europa.eu/rss/press.html"),
@@ -71,8 +73,11 @@ SEEN_FILE = "seen.json"
 
 QUERIES = [
     "gold price when:1d",
-    "bitcoin price when:1d",
     "US dollar index Fed when:1d",
+    "EUR/USD euro ECB when:1d",
+    "GBP/USD pound Bank of England when:1d",
+    "USD/JPY yen Bank of Japan when:1d",
+    "forex market dollar outlook when:1d",
 ]
 
 _env_model = os.environ.get("GEMINI_MODEL", "").strip()
@@ -182,6 +187,8 @@ def is_blocked(item):
     if any(b in src for b in BLOCKED_SOURCES):
         return True
     title = item.get("title", "").lower()
+    if CRYPTO_RE.search(title):
+        return True
     return any(re.search(p, title) for p in CLICKBAIT)
 
 
@@ -235,7 +242,7 @@ def fetch_news():
 
 # ───────────────────────── جمنای ─────────────────────────
 PROMPT = """You are a financial-market news analyst writing for a Persian-language Telegram channel
-that covers gold, the US dollar and Bitcoin.
+that covers gold, the US dollar and the major forex pairs (EUR/USD, GBP/USD, USD/JPY).
 Below is a news headline (with its source){ctx_note}. Use ONLY the information given.
 Never invent numbers, prices, quotes or facts that are not in the text.
 
@@ -243,9 +250,10 @@ Headline: {title}
 Source: {source}{context}
 
 Return JSON with these keys:
-- relevant: true only if the news can plausibly move gold, the US dollar or Bitcoin
-  (Fed, rates, inflation, jobs data, geopolitics, central banks, ETF flows, crypto regulation,
-  major moves in these assets). false for ads, opinion fluff, shopping, or unrelated news.
+- relevant: true only if the news can plausibly move gold, the US dollar, EUR/USD, GBP/USD or USD/JPY
+  (Fed, ECB, Bank of England, Bank of Japan, rates, inflation, jobs data, GDP, geopolitics, central
+  banks, major moves in these markets). false for cryptocurrency news, ads, opinion fluff, shopping,
+  or unrelated news.
 - importance: "breaking" ONLY for rare, genuinely market-shaking and unexpected developments
   (surprise central-bank decision, major war escalation, sudden crash or spike, major regulatory shock);
   "high" for major scheduled data, central-bank decisions, big geopolitical news or large price moves;
@@ -254,10 +262,12 @@ Return JSON with these keys:
 - detail_fa: one short Persian line with the key fact from the text.
 - why_fa: Persian, 1-2 sentences, max 170 characters, answering "why does this matter for the market?".
   Cautious analytical tone, no financial advice, no certainty.
-- gold, usd, btc: the likely short-term effect on gold, the US dollar and Bitcoin:
-  "bullish", "bearish", "neutral", or "none" if the news is not relevant to that asset.
+- gold, usd, eur, gbp, jpy: the likely short-term effect on gold (XAU/USD), the US dollar index (DXY),
+  EUR/USD, GBP/USD and USD/JPY. The value describes the direction of that price: "bullish" = the price
+  rises (for eur, gbp and jpy this means EUR/USD, GBP/USD or USD/JPY rising), "bearish" = it falls,
+  "neutral", or "none" if the news is not relevant to that market.
   At least one of them must not be "none" when relevant is true.
-- primary_asset: "gold", "usd" or "btc" - the asset most affected by this news.
+- primary_asset: "gold", "usd", "eur", "gbp" or "jpy" - the market most affected by this news.
 """
 
 STATE_ENUM = {"type": "STRING", "enum": ["bullish", "bearish", "neutral", "none"]}
@@ -304,11 +314,13 @@ NEWS_SCHEMA = {
         "why_fa": {"type": "STRING"},
         "gold": STATE_ENUM,
         "usd": STATE_ENUM,
-        "btc": STATE_ENUM,
-        "primary_asset": {"type": "STRING", "enum": ["gold", "usd", "btc"]},
+        "eur": STATE_ENUM,
+        "gbp": STATE_ENUM,
+        "jpy": STATE_ENUM,
+        "primary_asset": {"type": "STRING", "enum": ["gold", "usd", "eur", "gbp", "jpy"]},
     },
     "required": ["relevant", "importance", "headline_fa", "detail_fa", "why_fa",
-                 "gold", "usd", "btc", "primary_asset"],
+                 "gold", "usd", "eur", "gbp", "jpy", "primary_asset"],
 }
 
 
@@ -325,8 +337,12 @@ def analyze(item):
 PRICE_ASSETS = [
     ("gold", "طلا", ["XAUUSD=X", "GC=F"], 2),
     ("usd", "دلار", ["DX-Y.NYB"], 2),
-    ("btc", "بیت‌کوین", ["BTC-USD"], 0),
+    ("eur", "یورو", ["EURUSD=X"], 4),
+    ("gbp", "پوند", ["GBPUSD=X"], 4),
+    ("jpy", "ین", ["USDJPY=X"], 2),
 ]
+LONG_NAME = {"gold": "طلا (XAU/USD)", "usd": "شاخص دلار (DXY)", "eur": "یورو/دلار (EUR/USD)",
+             "gbp": "پوند/دلار (GBP/USD)", "jpy": "دلار/ین (USD/JPY)"}
 
 
 def fetch_prices():
@@ -367,22 +383,7 @@ def pivots(prev):
     return {"S2": p - (h - l), "S1": 2 * p - h, "P": p, "R1": 2 * p - l, "R2": p + (h - l)}
 
 
-FNG_FA = {"Extreme Fear": "ترس شدید", "Fear": "ترس", "Neutral": "خنثی",
-          "Greed": "طمع", "Extreme Greed": "طمع شدید"}
-
-
-def fetch_fng():
-    try:
-        r = requests.get("https://api.alternative.me/fng/?limit=1", timeout=10)
-        r.raise_for_status()
-        d = r.json()["data"][0]
-        return int(d["value"]), FNG_FA.get(d.get("value_classification"), d.get("value_classification", ""))
-    except Exception as ex:
-        print("Fear & Greed fetch failed:", ex)
-        return None
-
-
-def spark_svg(values, color, w=96, h=38):
+def spark_svg(values, color, w=58, h=26):
     vals = [v for v in values if v is not None]
     if len(vals) < 2:
         return ""
@@ -430,8 +431,9 @@ STATES = {
     "bearish": ("نزولی", "▼", "#ff8f8f", "rgba(255,143,143,.14)", "rgba(255,143,143,.55)"),
     "neutral": ("نامشخص", "●", "#e6c77a", "rgba(230,199,122,.14)", "rgba(230,199,122,.55)"),
 }
-ASSETS = [("gold", "طلا", "#طلا"), ("usd", "دلار", "#دلار"), ("btc", "بیت‌کوین", "#بیت_کوین")]
-ASSET_ICON = {"gold": "Au", "usd": "$", "btc": "₿"}
+ASSETS = [("gold", "طلا", "#طلا"), ("usd", "دلار", "#دلار"), ("eur", "یورو/دلار", "#یورو_دلار"),
+          ("gbp", "پوند/دلار", "#پوند_دلار"), ("jpy", "دلار/ین", "#دلار_ین")]
+ASSET_ICON = {"gold": "Au", "usd": "$", "eur": "€", "gbp": "£", "jpy": "¥"}
 # ── سیستم رنگ‌بندی: هر دسته رنگ مخصوص خودش را دارد
 CAT = {
     "low": "#8fa3c7",       # خاکستری-آبی: اهمیت کم
@@ -531,13 +533,13 @@ h1{font-size:68px;font-weight:800;line-height:1.2;
 .when{text-align:left;direction:ltr}
 .when .t{font-family:'Roboto',sans-serif;font-size:46px;font-weight:700;color:#f6e3a6;line-height:1.1}
 .when .d{font-size:24px;color:#aebbd8;margin-top:6px;direction:rtl;text-align:left}
-.ticker{display:flex;gap:16px;margin-top:34px}
-.tile{position:relative;flex:1;padding:18px 20px;border-radius:26px;border:1.5px solid rgba(230,199,122,.28);
+.ticker{display:flex;gap:10px;margin-top:30px}
+.tile{position:relative;flex:1;padding:14px 14px 12px;border-radius:22px;border:1.5px solid rgba(230,199,122,.28);
   background:linear-gradient(165deg,rgba(255,255,255,.08),rgba(255,255,255,.02))}
-.tile .spark{position:absolute;left:14px;bottom:14px}
-.tn{font-size:24px;color:#e6c77a;font-weight:700}
-.tp{font-family:'Roboto',sans-serif;font-size:38px;font-weight:700;color:#fff;margin-top:6px;direction:ltr;text-align:right}
-.tc{font-family:'Roboto',sans-serif;font-size:23px;font-weight:500;margin-top:2px;direction:ltr;text-align:right}
+.tile .spark{position:absolute;left:10px;top:12px}
+.tn{font-size:21px;color:#e6c77a;font-weight:700}
+.tp{font-family:'Roboto',sans-serif;font-size:30px;font-weight:700;color:#fff;margin-top:4px;direction:ltr;text-align:right}
+.tc{font-family:'Roboto',sans-serif;font-size:19px;font-weight:500;margin-top:2px;direction:ltr;text-align:right}
 .card{margin-top:30px;border-radius:44px;padding:44px 46px 38px;
   background:linear-gradient(165deg,rgba(255,255,255,.10),rgba(255,255,255,.03));
   border:3.5px solid var(--cat);box-shadow:0 40px 100px rgba(0,0,0,.45),0 0 60px color-mix(in srgb,var(--cat) 25%,transparent)}
@@ -732,6 +734,7 @@ def send_one(path, caption, chat_id, thread_id=None, button_url=None):
 
 def make_caption(a):
     tags = [tag for key, _, tag in ASSETS if a.get(key) in ("bullish", "bearish", "neutral")]
+    tags.append("#فارکس")
     tags.append("#بررسی_مارکت")
     imp = a.get("importance", "medium")
     head = f"{CAT_EMOJI.get(imp, '🔵')} " + ("فوری | " if imp == "breaking" else "")
@@ -864,10 +867,10 @@ def send_calendar_card(now, events, prices):
     lines = "\n".join(f"{i}. [{e['cur']}] {e['title']} (impact {e['impact']}, forecast {e['forecast'] or '-'}, "
                       f"previous {e['previous'] or '-'})" for i, e in enumerate(events))
     prompt = ("You are a macro analyst for a Persian-language market channel covering gold, the US dollar "
-              "and Bitcoin. These are today's scheduled economic events:\n" + lines +
+              "and major forex pairs. These are today's scheduled economic events:\n" + lines +
               "\n\nReturn JSON: events = for every index a short natural Persian name (title_fa), e.g. "
               "'شاخص قیمت مصرف‌کننده (CPI)'; tip_fa = 1-2 Persian sentences (max 200 characters) on what "
-              "to watch today and why it matters for gold, the dollar and Bitcoin. No financial advice, "
+              "to watch today and why it matters for gold, the dollar and forex. No financial advice, "
               "no invented numbers.")
     schema = {"type": "OBJECT", "properties": {
         "events": {"type": "ARRAY", "items": {"type": "OBJECT", "properties": {
@@ -890,7 +893,7 @@ def send_calendar_card(now, events, prices):
     body = ('<div class="sect">رویدادهای مهم امروز (به وقت تهران)</div>' + "".join(rows) +
             '<div class="why-box" style="margin-top:22px"><div class="q">نکته‌ی امروز</div>'
             f'<div class="why" style="font-size:31px">{html.escape(res["tip_fa"])}</div></div>')
-    caption = ("🟢 برنامه‌ی امروز بازار\n\n#تقویم_اقتصادی #طلا #دلار #بیت_کوین #بررسی_مارکت\n\n"
+    caption = ("🟢 برنامه‌ی امروز بازار\n\n#تقویم_اقتصادی #طلا #دلار #فارکس #بررسی_مارکت\n\n"
                "⚠️ این محتوا توصیه‌ی مالی نیست.")
     post_extra("رویدادهای مهم اقتصادی", body, now, caption, "morning.png", tiles_html(prices), "morning")
     print("Posted calendar card.")
@@ -924,21 +927,10 @@ def level_block(p):
     color = "#7be0a4" if pct >= 0 else "#ff8f8f"
     chg = f'<small style="color:{color}">{"▲" if pct >= 0 else "▼"} {abs(pct):.2f}%</small>'
     x = marker_x(p["price"], vals)
-    return (f'<div class="lv"><div class="lh"><span class="ln">{p["name"]}</span>'
+    return (f'<div class="lv"><div class="lh"><span class="ln">{LONG_NAME.get(p["key"], p["name"])}</span>'
             f'<span class="lp">{fmt_price(p["price"], p["decimals"])}{chg}</span></div>'
             f'<div class="lcols">{cols}</div>'
             f'<div class="lbar"><div class="mk" style="left:{x:.1f}%"></div></div></div>')
-
-
-def fng_block(fng):
-    if not fng:
-        return ""
-    value, label = fng
-    return ('<div class="fng"><div class="ft">'
-            f'<div class="fl">شاخص ترس و طمع بیت‌کوین<small>{html.escape(label)}</small></div>'
-            f'<div class="fv">{value}<span style="font-size:24px;color:#9fb0d0"> / 100</span></div></div>'
-            '<div class="lbar" style="background:linear-gradient(90deg,#f27a7a,#e6c77a 50%,#3fbf86)">'
-            f'<div class="mk" style="left:{max(2, min(98, value))}%"></div></div></div>')
 
 
 def send_levels_card(now, prices):
@@ -947,12 +939,11 @@ def send_levels_card(now, prices):
         print("No price data for levels card.")
         return False
     body = ('<div class="sect">سطوح کلیدی امروز</div>' + "".join(level_block(p) for p in usable) +
-            fng_block(fetch_fng()) +
             '<div class="note">حمایت (S) · محوری (P) · مقاومت (R). سطوح از بالا، پایین و بسته‌شدن '
             'دیروز (پیوت کلاسیک) محاسبه شده‌اند و پیش‌بینی قیمت نیستند.</div>')
-    caption = ("🟣 سطوح کلیدی امروز\n\n#سطوح_کلیدی #حمایت_مقاومت #طلا #دلار #بیت_کوین #بررسی_مارکت\n\n"
+    caption = ("🟣 سطوح کلیدی امروز\n\n#سطوح_کلیدی #حمایت_مقاومت #طلا #دلار #فارکس #بررسی_مارکت\n\n"
                "⚠️ این محتوا توصیه‌ی مالی نیست.")
-    post_extra("حمایت، مقاومت و ترس و طمع", body, now, caption, "levels.png", "", "levels")
+    post_extra("حمایت و مقاومت امروز", body, now, caption, "levels.png", "", "levels")
     print("Posted levels card.")
     return True
 
@@ -1008,7 +999,7 @@ def run_evening():
                             f"({p['pct']:+.2f}%)" for p in prices) or "unavailable"
     news_lines = "\n".join(f"- {p['h']}" for p in posted[:6]) or "- (no major headlines were posted today)"
     prompt = ("You are a market analyst for a Persian-language channel covering gold, the US dollar and "
-              "Bitcoin. Write today's wrap-up using ONLY the data below.\n"
+              "major forex pairs. Write today's wrap-up using ONLY the data below.\n"
               f"Daily price changes: {price_lines}\nHeadlines posted today:\n{news_lines}\n\n"
               "Return JSON: summary_fa = 2-3 Persian sentences (max 320 characters) summarizing the day; "
               "watch_fa = one Persian sentence (max 150 characters) on what to keep an eye on tomorrow, "
@@ -1026,7 +1017,7 @@ def run_evening():
         body += '<div class="gap"></div><div class="sect">مهم‌ترین خبرهای امروز</div>' + bullets
     body += ('<div class="why-box" style="margin-top:22px"><div class="q">نگاه فردا</div>'
              f'<div class="why" style="font-size:31px">{html.escape(res["watch_fa"])}</div></div>')
-    caption = ("🌸 جمع‌بندی بازار امروز\n\n#جمع_بندی #طلا #دلار #بیت_کوین #بررسی_مارکت\n\n"
+    caption = ("🌸 جمع‌بندی بازار امروز\n\n#جمع_بندی #طلا #دلار #فارکس #بررسی_مارکت\n\n"
                "⚠️ این محتوا توصیه‌ی مالی نیست.")
     post_extra("خلاصه‌ی بازار امروز", body, now, caption, "evening.png", tiles_html(prices), "evening")
     state["daily"]["evening"] = today
@@ -1140,12 +1131,12 @@ def pre_event_alert(state, now, cal):
         return False
     minutes, key, e = sorted(upcoming, key=lambda x: x[0])[0]
     prompt = ("You are a macro analyst for a Persian-language market channel covering gold, the US dollar "
-              "and Bitcoin. An important economic event is about to be released:\n"
+              "and major forex pairs. An important economic event is about to be released:\n"
               f"[{e['cur']}] {e['title']} (forecast {e['forecast'] or '-'}, previous {e['previous'] or '-'}).\n\n"
               "Return JSON: title_fa = short natural Persian name of the event; "
               "explain_fa = one Persian sentence (max 120 characters) saying what this indicator measures; "
               "reaction_fa = 1-2 Persian sentences (max 190 characters) describing how gold, the dollar and "
-              "Bitcoin usually react when the actual number comes in above or below the forecast "
+              "forex pairs usually react when the actual number comes in above or below the forecast "
               "(a general relationship only). Do NOT predict the result, no financial advice, no invented numbers.")
     schema = {"type": "OBJECT", "properties": {"title_fa": {"type": "STRING"}, "explain_fa": {"type": "STRING"},
               "reaction_fa": {"type": "STRING"}}, "required": ["title_fa", "explain_fa", "reaction_fa"]}
@@ -1167,7 +1158,7 @@ def pre_event_alert(state, now, cal):
             '<div class="why-box" style="margin-top:20px"><div class="q">واکنش معمول بازار</div>'
             f'<div class="why" style="font-size:31px">{html.escape(res["reaction_fa"])}</div></div>')
     caption = (f"🟠 هشدار رویداد مهم | {res['title_fa']}\n\n"
-               "#هشدار #تقویم_اقتصادی #طلا #دلار #بیت_کوین #بررسی_مارکت\n\n⚠️ این محتوا توصیه‌ی مالی نیست.")
+               "#هشدار #تقویم_اقتصادی #طلا #دلار #فارکس #بررسی_مارکت\n\n⚠️ این محتوا توصیه‌ی مالی نیست.")
     post_extra("گزارش مهم در راه است", body, now, caption, "alert.png", tiles_html(fetch_prices()), "alert")
     state["alerted"].append(key)
     print("Posted alert for:", e["title"])
@@ -1213,7 +1204,7 @@ def result_card(state, now, cal):
                 moves[key_a] = m
         moves_txt = ", ".join(f"{n} {moves[k]['pct']:+.2f}%" for k, n, _, _ in PRICE_ASSETS if k in moves) or "unavailable"
         prompt = ("You are a macro analyst for a Persian-language market channel covering gold, the US dollar "
-                  "and Bitcoin. An economic figure was just released:\n"
+                  "and major forex pairs. An economic figure was just released:\n"
                   f"[{e['cur']}] {e['title']}: actual {actual}, forecast {e['forecast'] or '-'}, "
                   f"previous {e['previous'] or '-'}.\nObserved price moves since the release: {moves_txt}.\n\n"
                   "Return JSON: title_fa = short natural Persian name of the event; "
@@ -1236,7 +1227,7 @@ def result_card(state, now, cal):
                 '<div class="why-box" style="margin-top:22px"><div class="q">یعنی چه؟</div>'
                 f'<div class="why" style="font-size:30px">{html.escape(res["meaning_fa"])}</div></div>')
         caption = (f"📊 نتیجه‌ی گزارش | {res['title_fa']}\n\n"
-                   "#نتیجه_گزارش #تقویم_اقتصادی #طلا #دلار #بیت_کوین #بررسی_مارکت\n\n⚠️ این محتوا توصیه‌ی مالی نیست.")
+                   "#نتیجه_گزارش #تقویم_اقتصادی #طلا #دلار #فارکس #بررسی_مارکت\n\n⚠️ این محتوا توصیه‌ی مالی نیست.")
         post_extra("اعداد واقعی در برابر پیش‌بینی", body, now, caption, "result.png", "", "result")
         state["resulted"].append(key)
         print("Posted result for:", e["title"])
@@ -1271,6 +1262,7 @@ def spike_alert(state, now):
     if not best:
         return False
     ratio, key, name, decimals, m = best
+    name = LONG_NAME.get(key, name)
     pct = m["pct"]
     up = pct >= 0
     color = "#7be0a4" if up else "#ff8f8f"
@@ -1282,7 +1274,7 @@ def spike_alert(state, now):
         news = ('<div class="gap"></div><div class="sect">آخرین خبرهای کانال</div>' +
                 "".join(f'<div class="bl"><i style="background:#e6c77a"></i><span>{html.escape(h)}</span></div>'
                         for h in recent))
-    big_spark = spark_svg(m["spark"], color, 220, 90).replace('class="spark"', 'class="spark" style="bottom:26px;left:26px"')
+    big_spark = spark_svg(m["spark"], color, 220, 90).replace('class="spark"', 'class="spark" style="top:auto;bottom:26px;left:26px"')
     arrow = "▲" if up else "▼"
     tile = ('<div class="ticker" style="margin-top:14px"><div class="tile" style="padding:24px 26px">'
             f'<div class="tn" style="font-size:28px">{name}</div>'
@@ -1297,7 +1289,7 @@ def spike_alert(state, now):
             '<div class="note">این کارت فقط تغییر قیمت را نشان می‌دهد و علت حرکت لزوماً مشخص نیست. '
             'خبرهای مرتبط را در همین گروه دنبال کنید.</div>')
     caption = (f"⚡ حرکت ناگهانی | {name} {abs(pct):.1f}% {'رشد' if up else 'افت'} در یک ساعت\n\n"
-               "#حرکت_ناگهانی #طلا #دلار #بیت_کوین #بررسی_مارکت\n\n⚠️ این محتوا توصیه‌ی مالی نیست.")
+               "#حرکت_ناگهانی #طلا #دلار #فارکس #بررسی_مارکت\n\n⚠️ این محتوا توصیه‌ی مالی نیست.")
     post_extra("تغییر قیمت در یک ساعت", body, now, caption, "spike.png", "", "spike")
     state["spiked"][key] = datetime.now(timezone.utc).isoformat()
     print("Posted spike for:", name)
@@ -1354,7 +1346,7 @@ def run_weekly():
                             if p.get("week_pct") is not None) or "unavailable"
     news_lines = "\n".join(f"- {p['h']}" for p in week[:8]) or "- (no major headlines were posted this week)"
     prompt = ("You are a market analyst for a Persian-language channel covering gold, the US dollar and "
-              "Bitcoin. Write the weekly wrap-up using ONLY the data below.\n"
+              "major forex pairs. Write the weekly wrap-up using ONLY the data below.\n"
               f"Weekly price changes: {price_lines}\nHeadlines posted this week:\n{news_lines}\n\n"
               "Return JSON: summary_fa = 3 Persian sentences (max 380 characters) summarizing the week; "
               "watch_fa = one Persian sentence (max 150 characters) on what to keep an eye on next week, "
@@ -1372,7 +1364,7 @@ def run_weekly():
         body += '<div class="gap"></div><div class="sect">مهم‌ترین خبرهای هفته</div>' + bullets
     body += ('<div class="why-box" style="margin-top:20px"><div class="q">نگاه هفته‌ی آینده</div>'
              f'<div class="why" style="font-size:30px">{html.escape(res["watch_fa"])}</div></div>')
-    caption = ("💠 جمع‌بندی هفتگی بازار\n\n#جمع_بندی_هفتگی #طلا #دلار #بیت_کوین #بررسی_مارکت\n\n"
+    caption = ("💠 جمع‌بندی هفتگی بازار\n\n#جمع_بندی_هفتگی #طلا #دلار #فارکس #بررسی_مارکت\n\n"
                "⚠️ این محتوا توصیه‌ی مالی نیست.")
     post_extra("عملکرد هفته‌ی بازار", body, now, caption, "weekly.png", "", "weekly")
     state["daily"]["weekly"] = today
@@ -1445,7 +1437,7 @@ def main():
         state["posted"].append({
             "d": now.strftime("%Y-%m-%d"), "h": a["headline_fa"],
             "i": a.get("importance", "medium"),
-            "gold": a.get("gold"), "usd": a.get("usd"), "btc": a.get("btc"),
+            "gold": a.get("gold"), "usd": a.get("usd"), "eur": a.get("eur"), "gbp": a.get("gbp"), "jpy": a.get("jpy"),
         })
         print("Posted:", item["title"])
         posted += 1
