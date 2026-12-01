@@ -15,6 +15,14 @@ import jdatetime
 import requests
 from playwright.sync_api import sync_playwright
 
+try:  # لوگوی کانال (فایل logo_data.py). اگر نبود، آیکون پیش‌فرض نشان داده می‌شود.
+    from logo_data import LOGO_B64
+except Exception:
+    LOGO_B64 = ""
+LOGO_URI = ("data:image/jpeg;base64," + LOGO_B64) if LOGO_B64 else ""
+PULSE_SVG = ('<svg viewBox="0 0 24 24" fill="none" stroke="#e6c77a" stroke-width="2" stroke-linecap="round" '
+             'stroke-linejoin="round"><polyline points="2,14 7,14 10,5 14,19 17,11 22,11"/></svg>')
+
 # ───────────────────────── تنظیمات ─────────────────────────
 GEMINI_API_KEY = os.environ["GEMINI_API_KEY"]
 TELEGRAM_BOT_TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
@@ -28,7 +36,7 @@ GROUP_LINK = "https://t.me/c/4322922702/1397/1398"
 SEND_TO_CHANNEL = False
 
 MAX_AGE_HOURS = 4          # فقط خبرهای N ساعت اخیر
-MAX_POSTS_PER_RUN = 2      # حداکثر تعداد ارسال در هر اجرا
+MAX_POSTS_PER_RUN = 3      # حداکثر تعداد ارسال در هر اجرا
 MIN_IMPORTANCE = "high"  # low | medium | high | breaking  (خبرهای کم‌اهمیت‌تر ارسال نمی‌شوند)
 DUPLICATE_THRESHOLD = 0.55 # شباهت تیتر برای تشخیص خبر تکراری
 
@@ -68,6 +76,11 @@ OFFICIAL_FEEDS = [
     ("Federal Reserve", "https://www.federalreserve.gov/feeds/press_all.xml"),
     ("ECB", "https://www.ecb.europa.eu/rss/press.html"),
 ]
+
+# بازه‌ی مجاز ارسال کارت‌های زمان‌بندی‌شده (ساعت تهران). اگر Cronjob اشتباه تنظیم شود، خارج از این بازه ارسال نمی‌شود.
+MORNING_WINDOW = (6, 12)    # برنامه‌ی امروز و سطوح کلیدی
+EVENING_WINDOW = (19, 24)   # جمع‌بندی شب
+WEEKLY_WINDOW = (19, 24)    # جمع‌بندی هفتگی (جمعه)
 
 SEEN_FILE = "seen.json"
 
@@ -506,11 +519,11 @@ TEMPLATE = """<!doctype html>
 <link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;700;800&family=Roboto:wght@400;500;700&display=swap" rel="stylesheet">
 <style>
 *{box-sizing:border-box;margin:0;padding:0}
-html{width:1080px;height:1440px;overflow:hidden}
-body{--cat:__CAT__;--catt:__CATT__;width:1080px;height:1440px;position:relative;overflow:hidden;color:#f4f6fb;
+html{width:1080px;height:__H__px;overflow:hidden}
+body{--cat:__CAT__;--catt:__CATT__;width:1080px;height:__H__px;position:relative;overflow:hidden;color:#f4f6fb;
   font-family:'Vazirmatn','Roboto',sans-serif;display:flex;flex-direction:column;padding:126px 60px 48px;
   background:linear-gradient(170deg,#06112a 0%,#0a1d45 52%,#071531 100%)}
-.bg{position:absolute;top:0;left:0;width:1080px;height:1440px;overflow:hidden;z-index:0}
+.bg{position:absolute;top:0;left:0;width:1080px;height:__H__px;overflow:hidden;z-index:0}
 .glow1{position:absolute;top:-260px;left:-200px;width:900px;height:900px;border-radius:50%;
   background:radial-gradient(circle,rgba(46,103,214,.38),rgba(46,103,214,0) 65%)}
 .glow2{position:absolute;bottom:-300px;right:-250px;width:950px;height:950px;border-radius:50%;
@@ -523,9 +536,23 @@ body{--cat:__CAT__;--catt:__CATT__;width:1080px;height:1440px;position:relative;
 .head,.ticker,.card,.foot{position:relative;z-index:1}
 .head{display:flex;justify-content:space-between;align-items:center}
 .brand{display:flex;align-items:center;gap:22px}
-.logo{width:84px;height:84px;border-radius:50%;border:2px solid rgba(230,199,122,.7);
-  background:rgba(230,199,122,.08);display:flex;align-items:center;justify-content:center}
+.logo{width:100px;height:100px;border-radius:50%;border:2.5px solid rgba(230,199,122,.85);overflow:hidden;
+  background:rgba(230,199,122,.08);display:flex;align-items:center;justify-content:center;
+  box-shadow:0 0 34px rgba(230,199,122,.40),0 0 70px color-mix(in srgb,var(--cat) 30%,transparent)}
 .logo svg{width:46px;height:46px}
+.logo img{width:100%;height:100%;object-fit:cover;display:block}
+.wm{position:absolute;left:50%;top:330px;width:1020px;height:1020px;margin-left:-510px;background-size:cover;
+  background-position:center;opacity:.26;mix-blend-mode:screen;
+  -webkit-mask-image:radial-gradient(circle,#000 28%,transparent 68%);mask-image:radial-gradient(circle,#000 28%,transparent 68%)}
+.foot img{width:44px;height:44px;border-radius:50%;vertical-align:middle;margin-right:16px;
+  border:1.5px solid rgba(230,199,122,.7);object-fit:cover}
+.chart{margin-top:22px;padding:14px 20px 8px;border-radius:24px;background:rgba(8,20,50,.45);
+  border:1.5px solid rgba(255,255,255,.08)}
+.ch{display:flex;justify-content:space-between;align-items:baseline}
+.cn{font-size:22px;color:#aebbd8;font-weight:500}
+.cp{font-family:'Roboto',sans-serif;font-size:26px;font-weight:700;color:#fff;direction:ltr}
+.cp b{font-size:22px;margin-left:8px}
+.chart svg{display:block;margin-top:6px}
 h1{font-size:68px;font-weight:800;line-height:1.2;
   background:linear-gradient(180deg,#f6e3a6,#c99b3c);-webkit-background-clip:text;background-clip:text;color:transparent}
 .sub{font-size:23px;color:var(--cat);margin-top:2px;font-weight:700}
@@ -572,13 +599,13 @@ h1{font-size:68px;font-weight:800;line-height:1.2;
   font-family:'Roboto',sans-serif;font-size:29px;font-weight:500;color:#e6c77a;
   border:1.5px solid rgba(230,199,122,.45);background:rgba(230,199,122,.07)}
 </style></head><body>
-<div class="bg"><div class="glow1"></div><div class="glow2"></div><div class="tint"></div>
+<div class="bg"><div class="glow1"></div><div class="glow2"></div><div class="tint"></div>__WM__
 <svg viewBox="0 0 1080 300" preserveAspectRatio="none"><polyline fill="none" stroke="#e6c77a" stroke-width="3"
  points="0,230 90,200 170,215 260,150 340,170 430,95 520,130 610,70 700,110 790,60 880,95 980,40 1080,70"/></svg></div>
 <div class="band __BANDCLS__"><i></i><span>__BAND__</span><i></i></div>
 <div class="head">
   <div class="brand">
-    <div class="logo"><svg viewBox="0 0 24 24" fill="none" stroke="#e6c77a" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="2,14 7,14 10,5 14,19 17,11 22,11"/></svg></div>
+    <div class="logo">__LOGO__</div>
     <div><h1>بررسی مارکت</h1><div class="sub"><i class="sd"></i>__SUB__</div></div>
   </div>
   <div class="when"><div class="t">__TIME__</div><div class="d">__FA_DATE__ · به وقت تهران</div></div>
@@ -587,7 +614,7 @@ __TICKER__
 <div class="card __CARDCLS__">
   <div class="row"><div class="kick"><span class="aicon">__ICON__</span><span class="kicker">__SOURCE__</span></div>__CHIP__</div>
   <div class="title">__HEADLINE__</div>
-  <div class="detail">__DETAIL__</div>
+  <div class="detail">__DETAIL__</div>__CHART__
   <div class="why-box">
     <div class="q">چرا مهم است؟</div>
     <div class="why">__WHY__</div>
@@ -595,19 +622,27 @@ __TICKER__
   <div class="badges"><span class="lbl">اثر احتمالی:</span>__BADGES__</div>
   <div class="src">منبع: __SOURCE__</div>
 </div>
-<div class="foot"><span>__HANDLE__</span></div>
+<div class="foot"><span>__FOOTLOGO__ __HANDLE__</span></div>
 </body></html>"""
 
 
 def fill(template, values):
-    for key, val in values.items():
+    base = {
+        "H": "1440", "CHART": "",
+        "LOGO": f'<img src="{LOGO_URI}">' if LOGO_URI else PULSE_SVG,
+        "WM": f'<div class="wm" style="background-image:url({LOGO_URI})"></div>' if LOGO_URI else "",
+        "FOOTLOGO": f'<img src="{LOGO_URI}">' if LOGO_URI else "",
+    }
+    base.update(values)
+    for key, val in base.items():
         template = template.replace(f"__{key}__", val)
     return template
 
 
-def build_html(item, a, prices):
+def build_html(item, a, prices, chart_html="", height=1440):
     fa_date, time_str = persian_date(item["time"])
     return fill(TEMPLATE, {
+        "H": str(height), "CHART": chart_html,
         "SUB": "تحلیل لحظه‌ای بازار",
         "CAT": CAT.get(a.get("importance"), CAT["medium"]),
         "CATT": CAT_TEXT.get(a.get("importance"), "#0a1330"),
@@ -630,7 +665,7 @@ def build_html(item, a, prices):
 
 FIT_JS = """() => {
   const f = document.querySelector('.foot');
-  const limit = 1440 - 36;
+  const limit = window.innerHeight - 36;
   const els = [['.title', 54, 40], ['.why', 35, 28], ['.detail', 26, 22]];
   let k = 0;
   while (f.getBoundingClientRect().bottom > limit && k < 14) {
@@ -644,7 +679,7 @@ FIT_JS = """() => {
 FIT_ZOOM_JS = """() => {
   const f = document.querySelector('.foot');
   const card = document.querySelector('.card');
-  const limit = 1440 - 36;
+  const limit = window.innerHeight - 36;
   let z = 1, k = 0;
   while (f.getBoundingClientRect().bottom > limit && k < 16) {
     z -= 0.03; k++;
@@ -653,10 +688,10 @@ FIT_ZOOM_JS = """() => {
 }"""
 
 
-def screenshot(page_html, path, fit_js):
+def screenshot(page_html, path, fit_js, height=1440):
     with sync_playwright() as p:
         browser = p.chromium.launch()
-        page = browser.new_page(viewport={"width": 1080, "height": 1440})
+        page = browser.new_page(viewport={"width": 1080, "height": height})
         page.set_content(page_html, wait_until="networkidle")
         page.evaluate("document.fonts.ready")
         page.evaluate(fit_js)
@@ -665,8 +700,51 @@ def screenshot(page_html, path, fit_js):
     return path
 
 
+def news_chart_html(key):
+    """نمودار ۲۴ ساعتهٔ بازار اصلیِ خبر (جایگزین عکس خبر؛ دادهٔ واقعی و بدون مشکل حق نشر)."""
+    if not key:
+        return ""
+    try:
+        rows = fetch_intraday(key)
+    except Exception:
+        return ""
+    if len(rows) < 30:
+        return ""
+    last_ts = rows[-1][0]
+    day = [r for r in rows if r[0] >= last_ts - 24 * 3600] or rows[-120:]
+    step = max(1, len(day) // 110)
+    pts = day[::step]
+    if pts[-1] != day[-1]:
+        pts.append(day[-1])
+    vals = [c for _, c in pts]
+    lo, hi = min(vals), max(vals)
+    rng = (hi - lo) or 1
+    W, Hh, pad = 840, 120, 10
+    xs = [pad + i * (W - 2 * pad) / (len(vals) - 1) for i in range(len(vals))]
+    ys = [Hh - pad - (v - lo) / rng * (Hh - 2 * pad) for v in vals]
+    pct = (vals[-1] / vals[0] - 1) * 100
+    up = pct >= 0
+    color = "#7be0a4" if up else "#ff8f8f"
+    line = " L".join(f"{x:.1f},{y:.1f}" for x, y in zip(xs, ys))
+    area = f"M{line} L{xs[-1]:.1f},{Hh} L{xs[0]:.1f},{Hh} Z"
+    decimals = next((d for k, _, _, d in PRICE_ASSETS if k == key), 2)
+    arrow = "▲" if up else "▼"
+    name = LONG_NAME.get(key, key)
+    return (f'<div class="chart"><div class="ch"><span class="cn">{name} — نمودار ۲۴ ساعته</span>'
+            f'<span class="cp">{vals[-1]:,.{decimals}f} <b style="color:{color}">{arrow} {abs(pct):.2f}%</b></span></div>'
+            f'<svg viewBox="0 0 {W} {Hh}" preserveAspectRatio="none" width="100%" height="{Hh}">'
+            f'<defs><linearGradient id="cg" x1="0" y1="0" x2="0" y2="1">'
+            f'<stop offset="0" stop-color="{color}" stop-opacity=".38"/>'
+            f'<stop offset="1" stop-color="{color}" stop-opacity="0"/></linearGradient></defs>'
+            f'<path d="{area}" fill="url(#cg)"/>'
+            f'<path d="M{line}" fill="none" stroke="{color}" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>'
+            f'<circle cx="{xs[-1]:.1f}" cy="{ys[-1]:.1f}" r="5" fill="{color}"/></svg></div>')
+
+
 def render_card(item, a, prices, path="card.png"):
-    return screenshot(build_html(item, a, prices), path, FIT_JS)
+    chart = news_chart_html(a.get("primary_asset"))
+    height = 1590 if chart else 1440
+    return screenshot(build_html(item, a, prices, chart, height), path, FIT_JS, height)
 
 
 # ───────────────────────── ارسال به تلگرام ─────────────────────────
@@ -830,6 +908,11 @@ def is_manual():
     return os.environ.get("FORCE", "").strip().lower() == "true"
 
 
+def outside_window(now, window):
+    """True اگر ساعت فعلی خارج از بازه باشد (و اجرا دستی نیست)."""
+    return (not is_manual()) and not (window[0] <= now.hour < window[1])
+
+
 def market_closed_day(now):
     return now.weekday() in (5, 6)  # شنبه و یکشنبه
 
@@ -953,6 +1036,9 @@ def run_morning():
     if market_closed_day(now) and not is_manual():
         print("Weekend, skipping morning cards.")
         return
+    if outside_window(now, MORNING_WINDOW):
+        print("Outside the morning window, skipping.")
+        return
     state = load_state()
     today = now.strftime("%Y-%m-%d")
     if not is_manual() and state["daily"].get("morning") == today:
@@ -982,6 +1068,9 @@ def run_evening():
     now = datetime.now(TEHRAN)
     if market_closed_day(now) and not is_manual():
         print("Weekend, skipping evening card.")
+        return
+    if outside_window(now, EVENING_WINDOW):
+        print("Outside the evening window, skipping.")
         return
     state = load_state()
     today = now.strftime("%Y-%m-%d")
@@ -1328,6 +1417,9 @@ def run_weekly():
     now = datetime.now(TEHRAN)
     if now.weekday() != 4 and not is_manual():  # جمعه
         print("Not Friday, skipping weekly card.")
+        return
+    if outside_window(now, WEEKLY_WINDOW):
+        print("Outside the weekly window, skipping.")
         return
     state = load_state()
     today = now.strftime("%Y-%m-%d")
