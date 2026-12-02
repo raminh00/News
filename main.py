@@ -36,7 +36,7 @@ GROUP_LINK = "https://t.me/c/4322922702/1397/1398"
 SEND_TO_CHANNEL = False
 
 MAX_AGE_HOURS = 4          # فقط خبرهای N ساعت اخیر
-MAX_POSTS_PER_RUN = 3      # حداکثر تعداد ارسال در هر اجرا
+MAX_POSTS_PER_RUN = 2      # حداکثر تعداد ارسال در هر اجرا
 MIN_IMPORTANCE = "high"  # low | medium | high | breaking  (خبرهای کم‌اهمیت‌تر ارسال نمی‌شوند)
 DUPLICATE_THRESHOLD = 0.55 # شباهت تیتر برای تشخیص خبر تکراری
 
