@@ -358,6 +358,42 @@ LONG_NAME = {"gold": "طلا (XAU/USD)", "usd": "شاخص دلار (DXY)", "eur"
              "gbp": "پوند/دلار (GBP/USD)", "jpy": "دلار/ین (USD/JPY)"}
 
 
+def fetch_gold_api():
+    """قیمت اسپات طلا از یک منبع رایگان (اگر در دسترس بود)."""
+    try:
+        r = requests.get("https://api.gold-api.com/price/XAU", timeout=8)
+        r.raise_for_status()
+        d = r.json()
+        price = float(d["price"])
+        ts = datetime.fromisoformat(str(d["updatedAt"]).replace("Z", "+00:00")).timestamp()
+        return price, int(ts)
+    except Exception as ex:
+        print("Gold API failed:", type(ex).__name__)
+        return None
+
+
+def fetch_live(key, sym):
+    """تازه‌ترین قیمت: کندل یک‌دقیقه‌ای یاهو؛ برای طلا اگر منبع اسپات تازه‌تر بود همان."""
+    yahoo = None
+    try:
+        url = (f"https://query1.finance.yahoo.com/v8/finance/chart/{quote(sym, safe='=')}"
+               "?range=1d&interval=1m")
+        r = requests.get(url, headers={"User-Agent": "Mozilla/5.0 (compatible; MarketBot/1.0)"}, timeout=10)
+        r.raise_for_status()
+        res = r.json()["chart"]["result"][0]
+        for t, c in zip(reversed(res["timestamp"]), reversed(res["indicators"]["quote"][0]["close"])):
+            if c is not None:
+                yahoo = (float(c), int(t))
+                break
+    except Exception as ex:
+        print(f"Live price failed for {sym}:", type(ex).__name__)
+    if key == "gold":
+        g = fetch_gold_api()
+        if g and (time.time() - g[1]) < 900:
+            return g
+    return yahoo
+
+
 def fetch_prices():
     out = []
     headers = {"User-Agent": "Mozilla/5.0 (compatible; MarketBot/1.0)"}
@@ -371,6 +407,10 @@ def fetch_prices():
                 res = r.json()["chart"]["result"][0]
                 meta, q, ts = res["meta"], res["indicators"]["quote"][0], res["timestamp"]
                 price = float(meta["regularMarketPrice"])
+                price_ts = int(meta.get("regularMarketTime") or time.time())
+                live = fetch_live(key, sym)
+                if live:
+                    price, price_ts = live
                 rows = [(t, h, l, c) for t, h, l, c in zip(ts, q["high"], q["low"], q["close"])
                         if None not in (h, l, c)]
                 closes = [x[3] for x in rows]
@@ -383,7 +423,8 @@ def fetch_prices():
                 idx = -2 if last_day == datetime.now(timezone.utc).date() else -1
                 _, ph, pl, pc = rows[idx]
                 out.append({"key": key, "name": name, "price": price, "pct": pct, "week_pct": week_pct,
-                            "decimals": decimals, "spark": spark, "prev": {"h": ph, "l": pl, "c": pc}})
+                            "decimals": decimals, "spark": spark, "prev": {"h": ph, "l": pl, "c": pc},
+                            "ts": price_ts})
                 break
             except Exception as ex:
                 print(f"Price fetch failed for {sym}: {ex}")
@@ -428,7 +469,13 @@ def tiles_html(prices, weekly=False):
                      f'<div class="tp">{price}</div>'
                      f'<div class="tc" style="color:{color}">{chg}</div>'
                      f'{spark_svg(p.get("spark"), color)}</div>')
-    return '<div class="ticker">' + "".join(tiles) + "</div>"
+    html_out = '<div class="ticker">' + "".join(tiles) + "</div>"
+    stamps = [p["ts"] for p in prices if p.get("ts")]
+    if stamps and not weekly:
+        asof = datetime.fromtimestamp(min(stamps), TEHRAN).strftime("%H:%M")
+        html_out += (f'<div class="asof">آخرین قیمت‌ها: {fa(asof)} به وقت تهران · داده‌ی آنلاین رایگان؛ '
+                     'ممکن است چند واحد با قیمت کارگزار شما تفاوت داشته باشد</div>')
+    return html_out
 
 
 # ───────────────────────── ساخت کارت ─────────────────────────
@@ -564,6 +611,7 @@ h1{font-size:68px;font-weight:800;line-height:1.2;
 .tile{position:relative;flex:1;padding:14px 14px 12px;border-radius:22px;border:1.5px solid rgba(230,199,122,.28);
   background:linear-gradient(165deg,rgba(255,255,255,.08),rgba(255,255,255,.02))}
 .tile .spark{position:absolute;left:10px;top:12px}
+.asof{margin-top:10px;font-size:18px;color:#8e9bbb;line-height:1.6;position:relative;z-index:1}
 .tn{font-size:21px;color:#e6c77a;font-weight:700}
 .tp{font-family:'Roboto',sans-serif;font-size:30px;font-weight:700;color:#fff;margin-top:4px;direction:ltr;text-align:right}
 .tc{font-family:'Roboto',sans-serif;font-size:19px;font-weight:500;margin-top:2px;direction:ltr;text-align:right}
